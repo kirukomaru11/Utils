@@ -4437,7 +4437,7 @@ def get_variant(v): return GLib.Variant("d" if type(v) == float else "s" if type
 def variant_bind(b, v): return get_variant(v)
 def convert_bind(b, v): return v
 def alphabetical_sort(e): return GLib.utf8_collate_key_for_filename(e.get_path() if isinstance(e, Gio.File) else str(e), -1)
-def id_sort(i): return int(i.get("ID", "0") or 0)
+def id_sort(i): return int(i.id if hasattr(i, "id") else i.get("ID", "0") or 0)
 def datetime_sort(i): return i.to_unix()
 def current_page(n, l): return (n - 1) // l + 1
 def total_pages(t, l): return (t + l - 1) // l
