@@ -437,6 +437,8 @@ class List(Gio.ListStore):
                 l = [Gtk.StringObject.new(i) for i in list]
             elif issubclass(self.item_class, ListObject):
                 l = [self.new_item(i) if isinstance(i, dict) else i for i in list]
+            elif all(isinstance(i, GObject.Object) for i in list):
+                l = list
             else:
                 l = [self.new_item(**dict((a.replace(" ", "_").lower(), b) for a, b in i.items())) for i in list]
             self.replace([i for i in self] + l)
@@ -2005,9 +2007,10 @@ class TagRow(Adw.PreferencesRow):
     wrapbox = GObject.Property(type=Adw.WrapBox)
     prompt = GObject.Property(type=Gtk.Widget)
 
-    def __init__(self, tags=None, activate=None, title="Tag", tag="", **kwargs):
+    def __init__(self, tags=None, activate=None, title="Tag", tag_class="", tag=None, drag=True, **kwargs):
         self.activate = activate
         super().__init__(overflow=Gtk.Overflow.HIDDEN, focusable=False, activatable=False, title=title, **kwargs)
+        self.tag_class = tag_class or Tag
         self.add_css_class("tags")
         self.new = Button(callback=self.__class__.button_activate, css_classes=("circular",), tooltip_text="Add", icon_name="list-add")
         self.prompt = EntryPrompt(self.__class__.prompt_activate, heading=f"New {tag or title.rstrip('s')}")
@@ -2016,12 +2019,13 @@ class TagRow(Adw.PreferencesRow):
         self.wrapbox.tag = Gtk.Label(css_name="drag-tag")
         self.button.get_child().append(Gtk.Image(icon_name="list-add-symbolic"))
         self.button.get_child().append(Gtk.Label(css_classes=("heading",), label=f"Add {title}"))
-        d = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-        for i in ("prepare", "drag-begin", "drag-end"): d.connect(i, getattr(self.__class__, i.replace("-", "_")))
-        self.wrapbox.add_controller(d)
-        d = Gtk.DropTarget(preload=True, actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE, formats=Gdk.ContentFormats.parse("gchararray"))
-        for it in ("drop", "motion"): d.connect(it, getattr(self.__class__, it))
-        self.wrapbox.add_controller(d)
+        if drag:
+            d = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+            for i in ("prepare", "drag-begin", "drag-end"): d.connect(i, getattr(self.__class__, i.replace("-", "_")))
+            self.wrapbox.add_controller(d)
+            d = Gtk.DropTarget(preload=True, actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE, formats=Gdk.ContentFormats.parse("gchararray"))
+            for it in ("drop", "motion"): d.connect(it, getattr(self.__class__, it))
+            self.wrapbox.add_controller(d)
         click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
         click.connect("released", self.__class__.tagrow_clicked)
         self.add_controller(click)
@@ -2030,7 +2034,7 @@ class TagRow(Adw.PreferencesRow):
     def sync_tags(self):
         self.wrapbox.remove_all()
         self.set_child(self.wrapbox if self.tags else self.button)
-        for i in self.tags: Tag(self, i)
+        for i in self.tags: self.tag_class(self, i)
         self.wrapbox.append(self.new)
         self.take_focus()
 
@@ -2048,7 +2052,7 @@ class TagRow(Adw.PreferencesRow):
     @staticmethod
     def prepare(e, x, y):
         w = e.get_widget().pick(x, y, Gtk.PickFlags.DEFAULT)
-        e.get_widget().tag = w = w.get_ancestor(Tag) if w else None
+        e.get_widget().tag = w = w.get_ancestor(e.get_widget().tag_class) if w else None
         if not w:
             e.set_actions(Gdk.DragAction.NONE)
             return None
@@ -2059,7 +2063,7 @@ class TagRow(Adw.PreferencesRow):
 
     @staticmethod
     def drag_begin(e, d):
-        if e.get_widget().tag: Gtk.DragIcon.get_for_drag(d).set_child(Tag(tag=e.get_widget().tag.tag, close=False, css_name="drag-tag"))
+        if e.get_widget().tag: Gtk.DragIcon.get_for_drag(d).set_child(e.get_widget().tag_class(tag=e.get_widget().tag.tag, close=False, css_name="drag-tag"))
 
     @staticmethod
     def drag_end(e, d=None, de=None):
@@ -2072,7 +2076,7 @@ class TagRow(Adw.PreferencesRow):
     def drop(e, v, x, y):
         self = e.get_widget().get_ancestor(TagRow)
         if v in self.tags:
-            self.tags = [i.tag for i in self.wrapbox if isinstance(i, Tag)]
+            self.tags = [i.tag for i in self.wrapbox if isinstance(i, self.tag_class)]
         else: self.tags.append(v)
         self.__class__.drag_end(e)
         return True
@@ -2081,7 +2085,7 @@ class TagRow(Adw.PreferencesRow):
     def motion(e, x, y):
         if e.get_widget().tag:
             h = e.get_widget().pick(x, y, Gtk.PickFlags.DEFAULT)
-            h = h.get_ancestor(Tag) if h else None
+            h = h.get_ancestor(e.get_widget().tag_class) if h else None
             context_widget = e.get_widget().tag
             if h and h != context_widget:
                 h = h.get_prev_sibling() or h
@@ -2108,8 +2112,8 @@ class TagRow(Adw.PreferencesRow):
         if e.get_current_button() == 1:
             if isinstance(w, Adw.WrapBox): self.__class__.button_activate(w)
             return False
-        if w and w.get_ancestor(Tag) and self.activate:
-            self.activate(w.get_ancestor(Tag), e.get_current_button())
+        if w and w.get_ancestor(self.tag_class) and self.activate:
+            self.activate(w.get_ancestor(self.tag_class), e.get_current_button())
             return True
         return False
 
@@ -4853,9 +4857,9 @@ media > media-controls.dark-blur-background:hover { opacity: 1; }
 .dark-blur-background { color:white; backdrop-filter: blur(20px) brightness(0.6); }
 
 drag-tag { background: color-mix(in srgb, var(--window-fg-color) 20%, transparent); color: inherit; border-radius: 99px; padding: 6px 12px 6px 12px; }
-row.tags:only-child > button { border-radius: 12px; }
 row.tags:first-child > button { border-radius: 12px 12px 0px 0px; }
 row.tags:last-child > button { border-radius: 0px 0px 12px 12px; }
+row.tags:only-child > button { border-radius: 12px; }
 row.tags { padding: 0px; }
 row.tags > button { padding: 0px; border-radius: 0px; min-height: 52px; }
 row.tags > button > box { border-spacing: 8px; }
