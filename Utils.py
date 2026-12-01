@@ -4007,7 +4007,10 @@ class Progress:
 
 class ToolbarFullscreen:
     def __init__(self, w, default=False):
+        w.connect("notify::root", self.__class__.root_changed)
+        self.__class__.root_changed(w)
         w.fullscreen = default
+        w.contains_pointer = False
         for i in w:
             if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()):
                 i.set_property("height-request", 2)
@@ -4018,11 +4021,26 @@ class ToolbarFullscreen:
         else: self.__class__.un(w)
 
     @staticmethod
+    def root_changed(w, p=None):
+        if getattr(w, "_root", None): w._root.disconnect(w.root_connect)
+        w._root = w.get_root()
+        if w._root:
+            w.root_connect = w._root.connect("notify::focus-widget", ToolbarFullscreen.focus_changed, w)
+
+    @staticmethod
+    def focus_changed(w, p, toolbar):
+        if toolbar.contains_pointer: return
+        f = w.get_focus()
+        v = f and f.is_ancestor(toolbar) and not (toolbar.get_content() and f.is_ancestor(toolbar.get_content()))
+        toolbar.set_reveal_top_bars(v)
+        toolbar.set_reveal_bottom_bars(v)
+
+    @staticmethod
     def revealer_contains(e, p=None):
         r = e.get_widget()
         if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes(): return
         t = r.get_ancestor(Adw.ToolbarView)
-        v = e.get_property("contains-pointer")
+        t.contains_pointer = v = e.get_property("contains-pointer")
         if not v and t.get_root().get_focus():
             v = t.get_root().get_focus().is_ancestor(r)
         (t.set_reveal_top_bars if "top-bar" in r.get_css_classes() else t.set_reveal_bottom_bars)(v)
