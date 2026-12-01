@@ -1033,7 +1033,7 @@ class DBUS:
             self.bus = Gio.bus_get_sync(bus_type)
         else:
             self.bus = App.default.get_dbus_connection()
-            if self.bus: Gio.bus_own_name_on_connection(self.bus, self.name, Gio.BusNameOwnerFlags.NONE)
+            if self.bus: Gio.bus_own_name_on_connection(self.bus, self.name, Gio.BusNameOwnerFlags.REPLACE)
         if self.bus:
             self.node_info = Gio.DBusNodeInfo.new_for_xml(self.xml)
             for i in self.node_info.interfaces: self.bus.register_object_with_closures2(self.register, i, self.do_call)
