@@ -4051,8 +4051,9 @@ class ToolbarFullscreen:
 
 class Spawner:
     host = None
-    def __init__(self, command, read_func=None, pty=False, detach=False, host=True, input=None):
+    def __init__(self, command, read_func=None, pty=False, detach=False, host=True, input=None, cancellable=None):
         self.output = ""
+        self.return_code = None
         if host and FLATPAK_ID and self.__class__.host == None:
             self.__class__.host = not "Portal call failed" in Spawner(["flatpak-spawn", "--host", "true"], pty=True, host=False).output
         read_func = read_func or self.__class__.read_all
@@ -4077,12 +4078,22 @@ class Spawner:
             if input != None:
                 self.process.stdin.write(input.encode() if isinstance(input, str) else input)
                 self.process.stdin.close()
+                self.return_code = self.process.wait()
                 return
             self.pid = self.process.pid
             self.input_fd = self.process.stdin.fileno()
             read_fd = self.process.stdout.fileno()
         decoder = getincrementaldecoder("utf-8")()
         while True:
+            if cancellable and cancellable.is_cancelled():
+                if pty:
+                    from os import kill
+                    from signal import SIGKILL
+                    try: kill(self.pid, SIGKILL)
+                    except ProcessLookupError: pass
+                else:
+                    self.process.terminate()
+                break
             ready, _, _ = select([read_fd], [], [], 0.2)
             if ready:
                 try:
@@ -4095,10 +4106,18 @@ class Spawner:
                 elif hasattr(self, "read"):
                     if self.read(data.decode()): break
             if not pty and self.process.poll() != None: break
-        if pty: close(read_fd)
+        if pty:
+            close(read_fd)
+            from os import waitpid, WIFEXITED, WEXITSTATUS, WIFSIGNALED, WTERMSIG
+            _, status = waitpid(self.pid, 0)
+            if WIFEXITED(status):
+                self.return_code = WEXITSTATUS(status)
+            elif WIFSIGNALED(status):
+                self.return_code = -WTERMSIG(status)
         else:
             self.process.stdout.close()
             self.process.stdin.close()
+            self.return_code = self.process.wait()
         self.input_fd = None
 
     def read_all(self, text):
@@ -4345,11 +4364,9 @@ def get_path(i):
     if isinstance(i, str): return uri_decode(i) if "://" in i else i
     if isinstance(i, Gio.File): return i.get_path()
 
-def exists(*args):
-    for i in args: return Gio.File.new_for_path(get_path(i)).query_exists()
-
-def is_dir(*args, cancellable=None): return all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.DIRECTORY for i in args)
-def is_link(*args, cancellable=None): return all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.SYMBOLIC_LINK for i in args)
+def exists(*args): return all((not Spawner(["test", "-e", get_path(i)]).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_exists() for i in args)
+def is_dir(*args, cancellable=None): return all((not Spawner(["test", "-d", get_path(i)]).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.DIRECTORY for i in args)
+def is_link(*args): return all((not Spawner(["test", "-L", get_path(i)]).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.SYMBOLIC_LINK for i in args)
 
 def set_contents(*args, contents=""):
     for i in args:
@@ -4364,33 +4381,39 @@ def delete(*args, cancellable=None, progress=None):
     Progress.start(progress)
     for i in args:
         if cancellable and cancellable.is_cancelled(): return
-        i = get_path(i)
-        if is_dir(i):
-            for it in list_dir(i): delete(Path(i, it), cancellable=cancellable, progress=progress)
-            Gio.File.new_for_path(i).delete(cancellable)
+        if sys.platform == "linux": Spawner(["rm", "-rf", get_path(i)], host=False, cancellable=cancellable)
         else:
-            Gio.File.new_for_path(i).delete(cancellable)
+            i = get_path(i)
+            if is_dir(i):
+                for it in list_dir(i): delete(Path(i, it), cancellable=cancellable, progress=progress)
+                Gio.File.new_for_path(i).delete(cancellable)
+            else:
+                Gio.File.new_for_path(i).delete(cancellable)
     Progress.stop(progress)
 
 def copy(o, n, cancellable=None, progress=None):
     if cancellable and cancellable.is_cancelled(): return
     Progress.start(progress)
     o, n = get_path(o), get_path(n)
-    if is_dir(o):
-        for i in list_dir(o): copy(Path(o, i), Path(n, i), cancellable=cancellable, progress=progress)
+    if sys.platform == "linux": Spawner(["cp", "-dpRf", o, n], host=False, cancellable=cancellable)
     else:
-        n = Gio.File.new_for_path(n)
-        make_dirs(n.get_parent())
-        Gio.File.new_for_path(o).copy(n, Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, cancellable)
+        if is_dir(o):
+            for i in list_dir(o): copy(Path(o, i), Path(n, i), cancellable=cancellable, progress=progress)
+        else:
+            n = Gio.File.new_for_path(n)
+            make_dirs(n.get_parent())
+            Gio.File.new_for_path(o).copy(n, Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, cancellable)
     Progress.stop(progress)
 
 def make_dirs(*args, exist_ok=True):
     for i in args:
         if exists(i) and exist_ok: continue
-        Gio.File.new_for_path(get_path(i)).make_directory_with_parents()
+        if sys.platform == "linux": Spawner(["mkdir", "-p", get_path(i)], host=False)
+        else: Gio.File.new_for_path(get_path(i)).make_directory_with_parents()
 
 def list_dir(*args):
     for i in args:
+        if sys.platform == "linux": return str_to_list(Spawner(["ls", "-A1", get_path(i)], host=False).output)
         d = GLib.Dir.open(get_path(i), 0)
         l = []
         while not l or l[-1] != None: l.append(d.read_name())
