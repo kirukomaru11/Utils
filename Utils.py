@@ -4029,7 +4029,7 @@ class ToolbarFullscreen:
 
     @staticmethod
     def focus_changed(w, p, toolbar):
-        if toolbar.contains_pointer: return
+        if toolbar.contains_pointer or not toolbar.fullscreen: return
         f = w.get_focus()
         v = f and f.is_ancestor(toolbar) and not (toolbar.get_content() and f.is_ancestor(toolbar.get_content()))
         toolbar.set_reveal_top_bars(v)
