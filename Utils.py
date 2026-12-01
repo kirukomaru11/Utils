@@ -3203,9 +3203,9 @@ class App(Adw.Application):
             if FLATPAK_ID:
                 global SYSTEM_DATA
                 SYSTEM_DATA = [SYSTEM_DATA[0]]
-                Install.bin_location = Path("/app", Install.bin_location)
+                Install.bin_location = Path("app", Install.bin_location)
                 global PACKAGE_LOCATION
-                PACKAGE_LOCATION = Path("/app", PACKAGE_LOCATION)
+                PACKAGE_LOCATION = Path("app", PACKAGE_LOCATION)
             Install()
             sys.exit()
         if Gio.ApplicationFlags.NON_UNIQUE in self.get_flags():
@@ -4049,6 +4049,67 @@ class ToolbarFullscreen:
         t.set_reveal_top_bars(True)
         t.set_reveal_bottom_bars(True)
 
+class Spawner:
+    host = None
+    def __init__(self, command, read_func=None, pty=False, detach=False, host=True, input=None):
+        self.output = ""
+        if host and FLATPAK_ID and self.__class__.host == None:
+            self.__class__.host = not "Portal call failed" in Spawner(["flatpak-spawn", "--host", "true"], pty=True, host=False).output
+        read_func = read_func or self.__class__.read_all
+        if isinstance(command, str): command = GLib.shell_parse_argv(command)[-1]
+        if FLATPAK_ID and host and self.__class__.host:
+            command[0] = command[0].split(ROOT, 1)[-1]
+            command = ["flatpak-spawn", "--host", "--watch-bus"] + command
+        from os import read, close, execvp
+        from select import select
+        from codecs import getincrementaldecoder
+        from subprocess import Popen, PIPE, DEVNULL
+        if detach:
+            self.pid = Popen(command, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True).pid
+            return
+        if pty:
+            from pty import fork as pty_fork
+            self.pid, read_fd = pty_fork()
+            self.input_fd = read_fd
+            if self.pid == 0: execvp(command[0], command)
+        else:
+            self.process = Popen(command, stdin=PIPE, stdout=PIPE, stderr=PIPE)
+            if input != None:
+                self.process.stdin.write(input.encode() if isinstance(input, str) else input)
+                self.process.stdin.close()
+                return
+            self.pid = self.process.pid
+            self.input_fd = self.process.stdin.fileno()
+            read_fd = self.process.stdout.fileno()
+        decoder = getincrementaldecoder("utf-8")()
+        while True:
+            ready, _, _ = select([read_fd], [], [], 0.2)
+            if ready:
+                try:
+                    data = read(read_fd, 4096)
+                except OSError: break
+                if not data: break
+                if read_func:
+                    text = decoder.decode(data)
+                    if read_func(self, text): break
+                elif hasattr(self, "read"):
+                    if self.read(data.decode()): break
+            if not pty and self.process.poll() != None: break
+        if pty: close(read_fd)
+        else:
+            self.process.stdout.close()
+            self.process.stdin.close()
+        self.input_fd = None
+
+    def read_all(self, text):
+        self.output += text
+        return False
+
+    def write(self, t=""):
+        if isinstance(t, str): t = t.encode()
+        from os import write
+        write(self.input_fd, t + b"\n")
+
 class Install:
     info = False
     icons = True
@@ -4480,6 +4541,7 @@ CONFIG = GLib.get_user_config_dir()
 CACHE = GLib.get_user_cache_dir()
 TRASH = Path(DATA, "Trash")
 FLATPAK_ID = GLib.getenv("FLATPAK_ID")
+ROOT = Path("run", "host", "root") if FLATPAK_ID else SEPARATOR
 
 DEFAULT_BIND = GObject.BindingFlags.DEFAULT | GObject.BindingFlags.SYNC_CREATE
 SYNC_BIND = DEFAULT_BIND | GObject.BindingFlags.BIDIRECTIONAL
