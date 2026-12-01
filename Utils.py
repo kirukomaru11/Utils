@@ -4382,9 +4382,9 @@ def get_path(i):
     if isinstance(i, str): return uri_decode(i) if "://" in i else i
     if isinstance(i, Gio.File): return i.get_path()
 
-def exists(*args): return all((not Spawner(["test", "-e", get_path(i)]).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_exists() for i in args)
-def is_dir(*args, cancellable=None): return all((not Spawner(["test", "-d", get_path(i)]).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.DIRECTORY for i in args)
-def is_link(*args): return all((not Spawner(["test", "-L", get_path(i)]).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.SYMBOLIC_LINK for i in args)
+def exists(*args): return all((not Spawner(["test", "-e", get_path(i)], host=False).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_exists() for i in args)
+def is_dir(*args, cancellable=None): return all((not Spawner(["test", "-d", get_path(i)], host=False).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.DIRECTORY for i in args)
+def is_link(*args): return all((not Spawner(["test", "-L", get_path(i)], host=False).return_code for i in args)) if sys.platform == "linux" else all(Gio.File.new_for_path(get_path(i)).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable) == Gio.FileType.SYMBOLIC_LINK for i in args)
 
 def set_contents(*args, contents=""):
     for i in args:
