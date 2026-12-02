@@ -4008,7 +4008,6 @@ class Progress:
 class ToolbarFullscreen:
     def __init__(self, w, default=False):
         w.connect("notify::root", self.__class__.root_changed)
-        self.__class__.root_changed(w)
         w.fullscreen = default
         w.contains_pointer = False
         for i in w:
@@ -4019,6 +4018,7 @@ class ToolbarFullscreen:
                 i.add_controller(e)
         if default: self.__class__.fu(w)
         else: self.__class__.un(w)
+        Task.invoke(self.__class__.root_changed, w)
 
     @staticmethod
     def root_changed(w, p=None):
@@ -4029,11 +4029,11 @@ class ToolbarFullscreen:
 
     @staticmethod
     def focus_changed(w, p, toolbar):
-        if toolbar.contains_pointer or not toolbar.fullscreen: return
+        if toolbar.contains_pointer or not toolbar.fullscreen or not toolbar.get_mapped(): return
         f = w.get_focus()
-        v = f and f.is_ancestor(toolbar) and not (toolbar.get_content() and f.is_ancestor(toolbar.get_content()))
-        toolbar.set_reveal_top_bars(v)
-        toolbar.set_reveal_bottom_bars(v)
+        c = toolbar.get_content()
+        v = f and f.is_ancestor(toolbar) and not (c and (f == c or f.is_ancestor(c)))
+        toolbar.set_properties(reveal_top_bars=v, reveal_bottom_bars=v)
 
     @staticmethod
     def revealer_contains(e, p=None):
@@ -4043,7 +4043,7 @@ class ToolbarFullscreen:
         t.contains_pointer = v = e.get_property("contains-pointer")
         if not v and t.get_root().get_focus():
             v = t.get_root().get_focus().is_ancestor(r)
-        (t.set_reveal_top_bars if "top-bar" in r.get_css_classes() else t.set_reveal_bottom_bars)(v)
+        t.set_properties(reveal_top_bars=v, reveal_bottom_bars=v)
 
     @staticmethod
     def fu(t):
@@ -4051,10 +4051,7 @@ class ToolbarFullscreen:
         for i in t:
             if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()): i.add_css_class("dark-blur-background")
         if t.get_root(): t.get_root().add_css_class("toolbar-fullscreen")
-        t.set_extend_content_to_top_edge(True)
-        t.set_extend_content_to_bottom_edge(True)
-        t.set_reveal_top_bars(False)
-        t.set_reveal_bottom_bars(False)
+        t.set_properties(extend_content_to_bottom_edge=True, extend_content_to_top_edge=True, reveal_top_bars=False, reveal_bottom_bars=False)
 
     @staticmethod
     def un(t):
@@ -4062,10 +4059,7 @@ class ToolbarFullscreen:
         for i in t:
             if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()): i.remove_css_class("dark-blur-background")
         if t.get_root(): t.get_root().remove_css_class("toolbar-fullscreen")
-        t.set_extend_content_to_top_edge(False)
-        t.set_extend_content_to_bottom_edge(False)
-        t.set_reveal_top_bars(True)
-        t.set_reveal_bottom_bars(True)
+        t.set_properties(extend_content_to_bottom_edge=False, extend_content_to_top_edge=False, reveal_top_bars=True, reveal_bottom_bars=True)
 
 class Spawner:
     host = None
