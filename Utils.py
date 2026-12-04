@@ -959,6 +959,18 @@ class DataWindow(Window):
                 should_connect = True
             i = i.replace("_", "-")
             if should_connect: self.connect(f"notify::{i}", self.__class__.changed)
+        if not self.get_data().exists(table=self.__class__.table, conditions="ID = ?", conds=(self.id, )):
+            d = {}
+            for i in self.get_data_properties():
+                p = self.find_property(i)
+                if hasattr(self, i):
+                    v = getattr(self, i, None)
+                    p = p.get_nick() or i.replace("_", " ").title()
+                else:
+                    v = self.get_property(p.get_name())
+                    p = i.replace("_", " ").title()
+                d[p] = v
+            self.get_data().new(table=self.__class__.table, names=tuple(d.keys()), values=tuple(d.values()))
 
     @staticmethod
     def changed(self, p):
