@@ -4407,19 +4407,17 @@ def copy(o, n, cancellable=None, progress=None):
     if cancellable and cancellable.is_cancelled(): return
     Progress.start(progress)
     o, n = get_path(o), get_path(n)
+    make_dirs(get_parent(n))
     if sys.platform == "linux": Spawner(["cp", "-dpRf", o, n], host=False, cancellable=cancellable)
     else:
         if is_dir(o):
             for i in list_dir(o): copy(Path(o, i), Path(n, i), cancellable=cancellable, progress=progress)
-        else:
-            n = Gio.File.new_for_path(n)
-            make_dirs(n.get_parent())
-            Gio.File.new_for_path(o).copy(n, Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, cancellable)
+        else: Gio.File.new_for_path(o).copy(Gio.File.new_for_path(n), Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, cancellable)
     Progress.stop(progress)
 
 def make_dirs(*args, exist_ok=True):
     for i in args:
-        if exists(i) and exist_ok: continue
+        if not i or (exists(i) and exist_ok): continue
         if sys.platform == "linux": Spawner(["mkdir", "-p", get_path(i)], host=False)
         else: Gio.File.new_for_path(get_path(i)).make_directory_with_parents()
 
