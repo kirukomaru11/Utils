@@ -4956,12 +4956,12 @@ media-controls > scale { padding: 6px 0px; }
 media > media-controls.dark-blur-background { opacity: 0; transition: opacity 0.5s; }
 media > media-controls.dark-blur-background:hover { opacity: 1; }
 
-.blur-background { color: white; backdrop-filter: blur(20px) brightness(0.6); }
+.blur-background { color: white; background: transparent; backdrop-filter: blur(20px) brightness(0.6); }
 @media (prefers-color-scheme: dark) {
     .blur-background { backdrop-filter: blur(20px) brightness(0.9); }
 }
 
-.dark-blur-background { color:white; backdrop-filter: blur(20px) brightness(0.6); }
+.dark-blur-background { color:white; background: transparent; backdrop-filter: blur(20px) brightness(0.6); }
 
 drag-tag { background: color-mix(in srgb, var(--window-fg-color) 20%, transparent); color: inherit; border-radius: 99px; padding: 6px 12px 6px 12px; }
 row.tags:first-child > button { border-radius: 12px 12px 0px 0px; }
