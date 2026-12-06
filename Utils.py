@@ -1012,9 +1012,9 @@ class DataWindow(Window):
         return l
 
 class DBUS:
-    def __init__(self, interfaces, name, register, call, bus_type=None):
+    def __init__(self, interfaces=None, name="", path="", callback=None, connection=None, bus_type=None, register=True):
         super().__init__()
-        self.interfaces, self.name, self.register, self.call = interfaces, name, register, call
+        self.connection, self.bus_type, self.interfaces, self.name, self.path, self.callback = connection, bus_type, interfaces or {}, name, path, callback
         self.xml = "<!DOCTYPE node PUBLIC '-//freedesktop//DTD D-BUS Object Introspection 1.0//EN' 'http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd'><node>"
         for i, vv in self.interfaces.items():
             self.xml += f"<interface name='{i}'>"
@@ -1041,18 +1041,28 @@ class DBUS:
                     self.xml += "</signal>"
             self.xml += "</interface>"
         self.xml += "</node>"
-        if bus_type:
-            self.bus = Gio.bus_get_sync(bus_type)
-        else:
-            self.bus = App.default.get_dbus_connection()
-            if self.bus: Gio.bus_own_name_on_connection(self.bus, self.name, Gio.BusNameOwnerFlags.REPLACE)
-        if self.bus:
+        if register: self.register()
+
+    def register(self):
+        self.unregister()
+        if not self.connection:
+            if self.bus_type:
+                self.connection = Gio.bus_get_sync(self.bus_type)
+            else:
+                self.connection = App.default.get_dbus_connection()
+                if self.connection: Gio.bus_own_name_on_connection(self.connection, self.name, Gio.BusNameOwnerFlags.REPLACE)
+        if self.connection:
             self.node_info = Gio.DBusNodeInfo.new_for_xml(self.xml)
-            for i in self.node_info.interfaces: self.bus.register_object_with_closures2(self.register, i, self.do_call)
+            for i in self.node_info.interfaces: self.registration_ids.append(self.connection.register_object_with_closures2(self.path, i, self.do_call))
         else: print(self.name, "no BUS")
 
+    def unregister(self):
+        if self.connection:
+            for i in getattr(self, "registration_ids", []): self.connection.unregister_object(i)
+        self.registration_ids = []
+
     def do_call(self, *args):
-        if self.call: return self.call(self, *args)
+        if self.callback: return self.callback(self, *args)
 
     @staticmethod
     def path(i): return "/" + i.replace(".", "/")
