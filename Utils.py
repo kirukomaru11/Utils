@@ -2519,14 +2519,14 @@ class MediaStream(GObject.Object, Gdk.Paintable):
 
     PAINTABLE_SINK = False
 
-    @GObject.Property(type=GObject.GType.from_name("gint64"), flags=GObject.ParamFlags.READWRITE)
+    @GObject.Property(type=GObject.GType.from_name("gint64"))
     def duration(self): return self._duration if self._duration > 1 else 0
 
     @duration.setter
     def duration(self, n):
         self._duration = n
 
-    @GObject.Property(type=GObject.GType.from_name("gint64"), flags=GObject.ParamFlags.READWRITE)
+    @GObject.Property(type=GObject.GType.from_name("gint64"))
     def position(self): return (self.paintable.get_property("timestamp") * 1e3) if isinstance(self.paintable, Gtk.MediaFile) else self._position
 
     @position.setter
@@ -3171,7 +3171,7 @@ class Media(Gtk.Overlay):
     def media_changed(a, p=None): a.update_child()
 
 class CSS(Gtk.CssProvider):
-    @GObject.Property(type=str, flags=GObject.ParamFlags.READWRITE)
+    @GObject.Property(type=str)
     def css(self): return self._css
 
     @css.setter
