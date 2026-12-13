@@ -4034,13 +4034,23 @@ class ToolbarFullscreen:
         w.contains_pointer = False
         for i in w:
             if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()):
-                i.set_property("height-request", 2)
+                i.connect("notify::reveal-child", self.__class__.reveal_child_changed)
+                i.connect("notify::child-revealed", self.__class__.child_revealed_changed)
+                i.set_property("height-request", 1)
                 e = Gtk.EventControllerMotion(propagation_limit=Gtk.PropagationLimit.NONE, propagation_phase=Gtk.PropagationPhase.CAPTURE)
                 e.connect("notify::contains-pointer", self.__class__.revealer_contains)
                 i.add_controller(e)
         if default: self.__class__.fu(w)
         else: self.__class__.un(w)
         Task.invoke(self.__class__.root_changed, w)
+
+    @staticmethod
+    def reveal_child_changed(w, *_):
+        if w.get_reveal_child(): w.add_css_class("active")
+
+    @staticmethod
+    def child_revealed_changed(w, *_):
+        if not w.get_child_revealed(): w.remove_css_class("active")
 
     @staticmethod
     def root_changed(w, p=None):
@@ -4972,6 +4982,8 @@ media > media-controls.dark-blur-background:hover { opacity: 1; }
 }
 
 .dark-blur-background { color:white; background: transparent; backdrop-filter: blur(20px) brightness(0.6); }
+
+.toolbar-fullscreen toolbarview > revealer:not(.active).dark-blur-background { opacity: 0; }
 
 drag-tag { background: color-mix(in srgb, var(--window-fg-color) 20%, transparent); color: inherit; border-radius: 99px; padding: 6px 12px 6px 12px; }
 row.tags:first-child > button { border-radius: 12px 12px 0px 0px; }
