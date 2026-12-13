@@ -1875,6 +1875,7 @@ class Prompt(Adw.AlertDialog):
         if r == d.responses[-1]: d.callback(d)
 
 class EntryPrompt(Prompt):
+    default_text = GObject.Property(type=str)
     def __init__(self, callback=None, multiline=False, appearance=Adw.ResponseAppearance.SUGGESTED, password=False, **kwargs):
         extra_child = Gtk.PasswordEntry(placeholder_text="Password", show_peek_icon=True) if password else Gtk.TextView() if multiline else Gtk.Entry()
         if not multiline: extra_child.connect("activate", self.__class__.activate)
@@ -1894,8 +1895,8 @@ class EntryPrompt(Prompt):
 
     @staticmethod
     def on_map(d):
-        if isinstance(d.get_extra_child(), Gtk.Editable): d.get_extra_child().set_text("")
-        else: d.get_extra_child().get_buffer().set_text("")
+        if isinstance(d.get_extra_child(), Gtk.Editable): d.get_extra_child().set_text(d.default_text or "")
+        else: d.get_extra_child().get_buffer().set_text(d.default_text or "")
         if d.get_mapped(): d.get_extra_child().grab_focus()
 
     @staticmethod
@@ -4003,8 +4004,11 @@ class Toast:
             elif window.get_visible_dialog() and isinstance(window.get_visible_dialog().get_child(), Adw.ToastOverlay):
                 toast_overlay = window.get_visible_dialog().get_child()
         toast_overlay = toast_overlay if hasattr(toast_overlay, "add_toast") else Adw.ApplicationWindow.get_content(window) if isinstance(window, Window) else window.get_content() if hasattr(window, "get_content") else window.get_child() if hasattr(window, "get_child") else None
-        if hasattr(toast_overlay, "add_toast"): Task.invoke(toast_overlay.add_toast, Adw.Toast(title=title, use_markup=False, **kwargs))
-        return False
+        toast = None
+        if hasattr(toast_overlay, "add_toast"):
+            toast = Adw.Toast(title=title, use_markup=False, **kwargs)
+            Task.invoke(toast_overlay.add_toast, toast)
+        return toast
 
 class Progress:
     @staticmethod
