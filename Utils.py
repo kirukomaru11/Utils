@@ -1877,15 +1877,22 @@ class Prompt(Adw.AlertDialog):
 class EntryPrompt(Prompt):
     default_text = GObject.Property(type=str)
     def __init__(self, callback=None, multiline=False, appearance=Adw.ResponseAppearance.SUGGESTED, password=False, **kwargs):
-        extra_child = Gtk.PasswordEntry(placeholder_text="Password", show_peek_icon=True) if password else Gtk.TextView() if multiline else Gtk.Entry()
+        extra_child = PasswordRow(title="Password") if password else Gtk.TextView() if multiline else Adw.EntryRow()
         if not multiline: extra_child.connect("activate", self.__class__.activate)
+        if isinstance(extra_child, Adw.PreferencesRow):
+            if isinstance(extra_child, Adw.EntryRow): extra_child.bind_property("title", extra_child.get_template_child(Adw.EntryRow, "title"), "visible", DEFAULT_BIND, bool_bind)
+            g = Adw.PreferencesGroup()
+            g.add(extra_child)
+            extra_child = g
         kwargs["extra_child"] = extra_child
         Prompt.__init__(self, callback=callback, appearance=appearance, **kwargs)
         self.add_css_class("entry-prompt")
 
-    def get_text(self): return self.get_extra_child().get_buffer().get_property("text") if isinstance(self.get_extra_child(), Gtk.TextView) else self.get_extra_child().get_text()
+    def get_child(self): return self.get_extra_child().get_row(0) if isinstance(self.get_extra_child(), Adw.PreferencesGroup) else self.get_extra_child()
 
-    def set_text(self, v=""): return self.get_extra_child().get_buffer().set_property("text", v or "") if isinstance(self.get_extra_child(), Gtk.TextView) else self.get_extra_child().set_text(v or "")
+    def get_text(self): return self.get_child().get_buffer().get_property("text") if isinstance(self.get_child(), Gtk.TextView) else self.get_child().get_text()
+
+    def set_text(self, v=""): return self.get_child().get_buffer().set_property("text", v or "") if isinstance(self.get_child(), Gtk.TextView) else self.get_child().set_text(v or "")
 
     @staticmethod
     def on_key_pressed(e, kv, *_):
@@ -1895,9 +1902,9 @@ class EntryPrompt(Prompt):
 
     @staticmethod
     def on_map(d):
-        if isinstance(d.get_extra_child(), Gtk.Editable): d.get_extra_child().set_text(d.default_text or "")
-        else: d.get_extra_child().get_buffer().set_text(d.default_text or "")
-        if d.get_mapped(): d.get_extra_child().grab_focus()
+        if isinstance(d.get_child(), Gtk.Editable): d.get_child().set_text(d.default_text or "")
+        else: d.get_child().get_buffer().set_text(d.default_text or "")
+        if d.get_mapped(): d.get_child().grab_focus()
 
     @staticmethod
     def activate(e):
