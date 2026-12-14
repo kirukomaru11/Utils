@@ -3194,6 +3194,40 @@ class Media(Gtk.Overlay):
     @staticmethod
     def media_changed(a, p=None): a.update_child()
 
+class NavigationButton(Gtk.Button):
+    popover_menu = GObject.Property(type=Gtk.PopoverMenu)
+    def __init__(self, setup_menu=None, callback=None, **kwargs):
+        super().__init__(sensitive=False, **kwargs)
+        self.popover_menu = Gtk.PopoverMenu()
+        self.popover_menu.connect("closed", self.__class__.menu_closed)
+        self.popover_menu.set_parent(self)
+        self.setup_menu = setup_menu
+        if callback: self.connect("clicked", callback)
+        e = Gtk.GestureLongPress(button=1)
+        e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+        e.connect("pressed", self.__class__.click_hold, "pressed")
+        self.add_controller(e)
+
+    @staticmethod
+    def click_hold(e, *_):
+        self = e.get_widget()
+        if not self.setup_menu or not self.get_sensitive(): return
+        self.popover_menu.set_menu_model(self.setup_menu(self))
+        self.popover_menu.popup()
+        return True
+
+    @staticmethod
+    def menu_closed(m): Task.invoke(m.set_menu_model, None)
+
+class NextButton(NavigationButton):
+    def __init__(self, setup_menu=None, callback=None, **kwargs):
+        super().__init__(tooltip_text="Next", icon_name="go-next-symbolic", setup_menu=setup_menu, callback=callback, **kwargs)
+
+class PreviousButton(NavigationButton):
+    def __init__(self, setup_menu=None, callback=None, **kwargs):
+        super().__init__(tooltip_text="Previous", icon_name="go-previous-symbolic", setup_menu=setup_menu, callback=callback, **kwargs)
+
 class CSS(Gtk.CssProvider):
     @GObject.Property(type=str)
     def css(self): return self._css
