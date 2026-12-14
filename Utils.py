@@ -2191,6 +2191,22 @@ class TextRow(Adw.PreferencesRow):
         (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
         (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
 
+class PasswordRow(Adw.EntryRow):
+    def __init__(self, **kwargs):
+        super().__init__(input_purpose=Gtk.InputPurpose.PASSWORD, **kwargs)
+        text = self.get_template_child(Adw.EntryRow, "text")
+        text.set_visibility(False)
+        self.add_suffix(Button(css_classes=["flat"], valign=Gtk.Align.CENTER, tooltip_text="Hide Text", callback=self.__class__.toggle, bindings=[(None, "tooltip-text", None, "icon-name", DEFAULT_BIND, self.__class__.icon_bind), (None, "tooltip-text", text, "visibility", DEFAULT_BIND, self.__class__.tooltip_bind) ]))
+
+    @staticmethod
+    def toggle(b): b.set_tooltip_text(("Show" if "Hide" in b.get_tooltip_text() else "Hide") + " Text")
+
+    @staticmethod
+    def icon_bind(b, v): return "view-" + ("reveal" if "Show Text" in v else "conceal") + "-symbolic"
+
+    @staticmethod
+    def tooltip_bind(b, v): return v and "Show Text" in v
+
 class URIRow(Adw.PreferencesRow):
     text = GObject.Property(type=str)
     text_widget = GObject.Property(type=Gtk.Widget)
