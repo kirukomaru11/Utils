@@ -562,7 +562,7 @@ class HeaderBar(Gtk.HeaderBar):
         if getattr(self, "back_button", None): self.remove(self.back_button)
         if getattr(self, "controls", None): self.remove(self.controls)
         self.back_button = None
-        if self.get_ancestor(Adw.Dialog):
+        if self.get_ancestor(Adw.Dialog) and self.get_show_title_buttons():
             self.set_show_title_buttons(False)
             self.controls = Gtk.WindowControls(side=Gtk.PackType.END, decoration_layout=":close")
             self.get_first_child().get_child().get_last_child().append(self.controls)
