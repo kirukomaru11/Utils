@@ -23,6 +23,26 @@ class classproperty:
     def __init__(self, f): self.f = f
     def __get__(self, obj, owner): return self.f(owner)
 
+class Bin(Gtk.Widget):
+    @GObject.Property(type=Gtk.Widget)
+    def child(self): return self.get_first_child()
+
+    @child.setter
+    def child(self, value):
+        while self.get_first_child(): self.get_first_child().unparent()
+        if value: value.set_parent(self)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.set_layout_manager(Gtk.BinLayout())
+
+    def do_dispose(self):
+        while self.get_first_child(): self.get_first_child().unparent()
+        super().do_dispose()
+
+    def get_child(self): return self.child
+    def set_child(self, v=None): setattr(self, "child", v)
+
 class Data(GObject.Object):
     path = GObject.Property(type=str)
     data = GObject.Property(type=object)
@@ -319,7 +339,7 @@ class ListObject(GObject.Object):
             v[n] = getattr(self, name)
         return v
 
-class ListItem(Adw.Bin):
+class ListItem(Bin):
     item = GObject.Property(type=GObject.Object)
     parent_options = {"css_classes": [], "focusable": False}
 
@@ -460,6 +480,118 @@ class List(Gio.ListStore):
         if [i for i in self] == l: return
         self.splice(0, len(self), l)
         if self.static: self.do_dict()
+
+class ToolbarViewBox(Gtk.Box):
+    def do_snapshot(self, *args):
+        toolbar = self.get_ancestor(ToolbarView)
+        if toolbar: Task.invoke(toolbar.sync_bars)
+        return Gtk.Widget.do_snapshot(self, *args)
+
+class ToolbarView(Gtk.Overlay):
+    @GObject.Property(type=Gtk.Widget)
+    def content(self): return self.get_child()
+
+    @content.setter
+    def content(self, value):
+        if self.get_child(): self.get_child().set_properties(margin_top=0, margin_bottom=0)
+        self.set_child(value)
+        self.sync_bars()
+
+    top_bar = GObject.Property(type=Gtk.Box)
+    bottom_bar = GObject.Property(type=Gtk.Box)
+    reveal_top_bars = GObject.Property(type=bool, default=True)
+    reveal_bottom_bars = GObject.Property(type=bool, default=True)
+    extend_content_to_top_edge = GObject.Property(type=bool, default=False)
+    extend_content_to_bottom_edge = GObject.Property(type=bool, default=False)
+
+    def __init__(self, content=None, **kwargs):
+        super().__init__(css_name="toolbarview", **kwargs)
+        for i in ("top", "bottom"):
+            box = ToolbarViewBox(orientation=Gtk.Orientation.VERTICAL)
+            box.add_css_class("collapse-spacing")
+            setattr(self, f"{i}_bar", box)
+            setattr(self, f"add_{i}_bar", box.append)
+            r = Gtk.Revealer(child=Gtk.WindowHandle(child=box), css_classes=[i + "-bar"], transition_type=getattr(Gtk.RevealerTransitionType, f"SLIDE_{'DOWN' if i == 'top' else 'UP'}"), valign=Gtk.Align.START if i == "top" else Gtk.Align.END)
+            self.bind_property(f"reveal-{i}-bars", r, "reveal-child", SYNC_BIND)
+            self.add_overlay(r)
+        for i in ("root", "parent", "extend_content_to_top_edge", "extend_content_to_bottom_edge"): self.connect(f"notify::{i.replace('_', '-')}", self.__class__.sync_bars)
+        self.connect("map", self.__class__.sync_bars)
+        self.content = content
+
+    def do_snapshot(self, *args):
+        Task.invoke(self.sync_bars)
+        return Gtk.Overlay.do_snapshot(self, *args)
+
+    def sync_bars(self, *_):
+        if not self.content: return
+        c = self.get_css_classes()
+        for i in ("top", "bottom"):
+            b = getattr(self, f"{i}_bar")
+            v = 0 if getattr(self, f"extend_content_to_{i}_edge") else min(b.get_ancestor(Gtk.Revealer).get_height(), b.get_height())
+            if v:
+                v += 6
+            u = f"undershoot-{i}"
+            if v and not u in c: self.add_css_class(u)
+            elif not v and u in c: self.remove_css_class(u)
+            if self.content.get_property(f"margin-{i}") != v: self.content.set_property(f"margin-{i}", v)
+
+    def remove(self, v=None):
+        if not v: return
+        if v == self.content:
+            self.content = None
+            return
+        v.unparent()
+        self.sync_bars()
+
+    def get_content(self): return self.content
+    def set_content(self, v): setattr(self, "content", v)
+
+    def get_top_bars(self): return [i for i in self.top_bar]
+
+    def get_bottom_bars(self): return [i for i in self.bottom_bar]
+
+class HeaderBar(Gtk.HeaderBar):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        for i in ("root", "parent", "title-widget"): self.connect(f"notify::{i}", self.__class__.sync_title)
+
+    @staticmethod
+    def sync_title(self, *_):
+        for i in getattr(self, "binds", []): i.unbind()
+        self.binds = []
+        if getattr(self, "back_button", None): self.remove(self.back_button)
+        if getattr(self, "controls", None): self.remove(self.controls)
+        self.back_button = None
+        if self.get_ancestor(Adw.Dialog):
+            self.set_show_title_buttons(False)
+            self.controls = Gtk.WindowControls(side=Gtk.PackType.END, decoration_layout=":close")
+            self.get_first_child().get_child().get_last_child().append(self.controls)
+        if self.get_ancestor(Adw.NavigationView):
+            self.back_button = Button(callback=self.__class__.go_back, tooltip_text="Back", icon_name="go-previous")
+            self.binds.append(self.get_ancestor(Adw.NavigationView).get_navigation_stack().bind_property("n-items", self.back_button, "name", DEFAULT_BIND, self.__class__.page_bind))
+            self.get_first_child().get_child().get_first_child().prepend(self.back_button)
+        p = self.get_ancestor(Adw.NavigationPage) or self.get_ancestor(Adw.Dialog)
+        if not self.get_title_widget() and p:
+            label = next((i for i in self.get_first_child().get_child() if isinstance(i, Gtk.Label)), None)
+            if not label: return
+            self.binds.append(p.bind_property("title", label, "label", DEFAULT_BIND))
+
+    @staticmethod
+    def go_back(b): b.get_ancestor(Adw.NavigationView).pop()
+
+    @staticmethod
+    def page_bind(b, v):
+        Task.invoke(HeaderBar.do_page, b.get_property("target"))
+        return ""
+
+    @staticmethod
+    def do_page(b):
+        v = b.get_ancestor(Adw.NavigationView)
+        if not v: return
+        m = v.get_navigation_stack()
+        b.set_visible(m.get_n_items() > 1)
+
+Gtk.HeaderBar = HeaderBar
 
 class Window(Adw.ApplicationWindow):
 
@@ -635,7 +767,7 @@ class Window(Adw.ApplicationWindow):
             widget.add_controller(e)
         if hasattr(self.__class__, "on_map"): self.connect("map", self.__class__.on_map)
 
-class DataTabView(Adw.Bin):
+class DataTabView(Bin):
     menu_model = GObject.Property(type=Gio.MenuModel)
     shortcuts = GObject.Property(type=Adw.TabViewShortcuts, default=Adw.TabViewShortcuts.NONE)
 
@@ -794,7 +926,7 @@ class DataTabView(Adw.Bin):
         page.changing = False
         return self.sync_ids()
 
-class DataTab(Adw.Bin):
+class DataTab(Bin):
     tab = GObject.Property(type=Adw.TabPage)
     changing = GObject.Property(type=bool, default=False)
 
@@ -3886,10 +4018,10 @@ class Online:
             context.set_cache_model(WebKit.CacheModel.WEB_BROWSER)
             context.set_web_process_extensions_directory(App.default.data_folder.get_path())
         view = WebKit.WebView(web_context=context, settings=settings, network_session=Online.NetworkSession)
-        w = PopupDialog(content=Adw.ToolbarView(extend_content_to_top_edge=True, content=view), title=uri, content_width=800, content_height=800)
+        w = PopupDialog(content=ToolbarView(extend_content_to_top_edge=True, content=view), title=uri, content_width=800, content_height=800)
         w.view = view
         w.get_content().add_css_class("dark-blur-background")
-        h = Adw.HeaderBar()
+        h = Gtk.HeaderBar()
         h.pack_end(PopupDialogButton())
         w.get_content().add_top_bar(h)
         w.do_closed = Online.do_write_manual_intervention_data
@@ -4132,7 +4264,7 @@ class ToolbarFullscreen:
     def revealer_contains(e, p=None):
         r = e.get_widget()
         if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes() or not r.get_child().get_child().get_first_child(): return
-        t = r.get_ancestor(Adw.ToolbarView)
+        t = r.get_ancestor(ToolbarView)
         t.contains_pointer = v = e.get_property("contains-pointer")
         if not v and t.get_root().get_focus():
             v = t.get_root().get_focus().is_ancestor(r)
@@ -4704,7 +4836,6 @@ class Log(Adw.Window):
         self.insert_action_group(self.__class__.__name__.lower(), self.actions)
         self.time = Button(t=Gtk.ToggleButton, tooltip_text="Time", icon_name="preferences-system-time")
         Window.controller_init(self)
-        self.__class__.instance = self
         self.add_css_class("log")
         from re import compile as Regex
         self.__class__.ansi_escape = Regex(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
@@ -4712,9 +4843,9 @@ class Log(Adw.Window):
         overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(child=self.box))
         empty = Adw.StatusPage(title="Empty", icon_name="preferences-system-notifications-symbolic")
         self.bind_property("empty", empty, "visible", DEFAULT_BIND)
-        toolbar = Adw.ToolbarView(vexpand=True, content=overlay)
+        toolbar = ToolbarView(vexpand=True, content=overlay)
         overlay.add_overlay(empty)
-        header = Adw.HeaderBar()
+        header = Gtk.HeaderBar()
         d = dict((i, self.__class__.__name__.lower() + "." + i.lower().replace(" ", "-")) for i in ("Toast", "Online", "Task", "Palette", "MediaStream", "PaintableTask"))
         m = Menu(d)
         f = get_variant(False)
@@ -4740,6 +4871,7 @@ class Log(Adw.Window):
         box.append(toolbar)
         box.append(self.command)
         self.get_content().set_child(box)
+        self.__class__.instance = self
 
     def add_action(self, action): self.actions.add_action(action)
 
@@ -4864,7 +4996,7 @@ if not hasattr(Adw, "ToggleGroup"):
             icon.bind_property("icon-name", icon, "visible", DEFAULT_BIND, bool_bind)
             label = Gtk.Label()
             label.bind_property("label", label, "visible", DEFAULT_BIND, bool_bind)
-            child = Adw.Bin()
+            child = Bin()
             child.bind_property("child", child, "visible", DEFAULT_BIND, bool_bind)
             for i in (icon, label, child): box.append(i)
             self.toggle = toggle
@@ -4940,7 +5072,7 @@ if not hasattr(Adw, "ToggleGroup"):
 
     Adw.ToggleGroup = ToggleGroup
 
-    class InlineViewSwitcher(Adw.Bin):
+    class InlineViewSwitcher(Bin):
         display_mode = GObject.Property(type=int)
 
         @GObject.Property(type=Adw.ViewStack)
@@ -5031,6 +5163,7 @@ masonry view > column { border-spacing: 10px; }
 .entry-prompt textview { background: color-mix(in srgb, var(--window-fg-color) 8%, transparent); border-radius: 10px; padding: 12px; font-size: 16px; }
 .entry-prompt .message-area  { border-spacing: 16px; }
 media picture, masonry media, masonry picture { border-radius: 13px; }
+media scrolledwindow picture { border-radius: 0px; }
 
 media-controls { border-radius: 10px; margin: 6px; padding: 6px; background: var(--card-bg-color); border-spacing: 6px; }
 media-controls > scale { padding: 6px 0px; }
@@ -5133,4 +5266,6 @@ window.alert { min-height: 0px; }
 .autocomplete listview row { margin: 0px 0px 2px 0px; }
 .autocomplete listview row:only-child,
 .autocomplete listview row:last-child { margin: 0px; }
+
+toolbarview > revealer > windowhandle > box { padding: 3px 0px; }
 """.strip()
