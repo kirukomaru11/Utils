@@ -4131,7 +4131,7 @@ class ToolbarFullscreen:
     @staticmethod
     def revealer_contains(e, p=None):
         r = e.get_widget()
-        if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes(): return
+        if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes() or not r.get_child().get_child().get_first_child(): return
         t = r.get_ancestor(Adw.ToolbarView)
         t.contains_pointer = v = e.get_property("contains-pointer")
         if not v and t.get_root().get_focus():
