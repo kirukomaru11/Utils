@@ -595,6 +595,33 @@ class HeaderBar(Gtk.HeaderBar):
 
 Gtk.HeaderBar = HeaderBar
 
+class StatusPage(Gtk.Box):
+    icon_name = GObject.Property(type=str)
+    title = GObject.Property(type=str)
+    description = GObject.Property(type=str)
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "status-page")
+        super().__init__(vexpand=True, valign=Gtk.Align.CENTER, orientation=Gtk.Orientation.VERTICAL, **kwargs)
+        image = Gtk.Image()
+        image.add_css_class("icon")
+        self.bind_property("icon-name", image, "icon-name", DEFAULT_BIND)
+        image.bind_property("icon-name", image, "visible", DEFAULT_BIND, bool_bind)
+        self.append(image)
+        for i in ("title", "description"):
+            it = Gtk.Label()
+            it.add_css_class("title-1" if i == "title" else i)
+            self.bind_property(i, it, "label", DEFAULT_BIND)
+            it.bind_property("label", it, "visible", DEFAULT_BIND, bool_bind)
+            self.append(it)
+
+class Spinner(Gtk.Spinner):
+    def __init__(self, **kwargs):
+        kwargs.setdefault("spinning", True)
+        kwargs.setdefault("valign", Gtk.Align.CENTER)
+        kwargs.setdefault("halign", Gtk.Align.CENTER)
+        super().__init__(**kwargs)
+
 class Window(Adw.ApplicationWindow):
 
     @classproperty
@@ -5064,7 +5091,7 @@ class Log(Adw.Window):
         self.__class__.ansi_escape = Regex(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(child=self.box))
-        empty = Adw.StatusPage(title="Empty", icon_name="preferences-system-notifications-symbolic")
+        empty = StatusPage(title="Empty", icon_name="preferences-system-notifications-symbolic")
         self.bind_property("empty", empty, "visible", DEFAULT_BIND)
         toolbar = ToolbarView(vexpand=True, content=overlay)
         overlay.add_overlay(empty)
@@ -5296,4 +5323,7 @@ toolbarview > revealer > windowhandle > box { padding: 3px 0px; }
 toggle-group { border-spacing: 2px; }
 toggle-group:not(.icons) > toggle > box { border-spacing: 6px; }
 toggle-group:not(.icons) > toggle { padding: 0px 10px; }
+
+status-page image.icon { padding-bottom: 36px; -gtk-icon-size: 128px; color: color-mix(in srgb, currentColor 55%, transparent); }
+spinner { min-height: 70px; min-width: 70px; }
 """.strip()
