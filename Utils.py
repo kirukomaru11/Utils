@@ -562,7 +562,9 @@ class HeaderBar(Gtk.HeaderBar):
         if getattr(self, "back_button", None): self.remove(self.back_button)
         if getattr(self, "controls", None): self.remove(self.controls)
         self.back_button = None
+        if getattr(self, "prev", False): self.set_show_title_buttons(True)
         if self.get_ancestor(Adw.Dialog) and self.get_show_title_buttons():
+            self.prev = True
             self.set_show_title_buttons(False)
             self.controls = Gtk.WindowControls(side=Gtk.PackType.END, decoration_layout=":close")
             self.get_first_child().get_child().get_last_child().append(self.controls)
@@ -596,7 +598,7 @@ Gtk.HeaderBar = HeaderBar
 class Window(Adw.ApplicationWindow):
 
     @classproperty
-    def current(*_): return next((i for i in Gtk.Window.list_toplevels() if hasattr(i, "get_application") and i.get_application() == App.default and isinstance(i, Window)), None)
+    def current(cls, *_): return next((i for i in Gtk.Window.list_toplevels() if isinstance(i, cls)), None)
 
     def __init__(self, **kwargs):
         if "title" in kwargs:
@@ -1340,8 +1342,28 @@ class PopupDialogButton(Gtk.Button):
 
 class PopupDialog(GObject.Object):
     title = GObject.Property(type=str)
-    window = GObject.Property(type=Adw.Window)
-    dialog = GObject.Property(type=Adw.Dialog)
+
+    @GObject.Property(type=Gtk.Widget)
+    def window(self):
+        v = getattr(self, "_window", None)
+        if not v: self.setup_window()
+        return self._window
+
+    @window.setter
+    def window(self, window):
+        self._window = window
+
+    @GObject.Property(type=Gtk.Widget)
+    def dialog(self):
+        v = getattr(self, "_dialog", None)
+        if not v: self.setup_dialog()
+        return self._dialog
+
+    @dialog.setter
+    def dialog(self, dialog):
+        self._dialog = dialog
+
+    css_classes = GObject.Property(type=GObject.Strv)
     content = GObject.Property(type=Gtk.Widget)
 
     def get_root(w):
@@ -1354,14 +1376,13 @@ class PopupDialog(GObject.Object):
         self = getattr(PopupDialog.get_root(w), "popup_dialog", None)
         return self if self else None
 
-    def __init__(self, title="", content=None, window=None, dialog=None, window_kwargs=None, dialog_kwargs=None, **kwargs):
-        super().__init__()
-        self.content = content
+    def __init__(self, title="", content=None, window=None, dialog=None, window_kwargs=None, dialog_kwargs=None, css_classes=None, **kwargs):
+        super().__init__(css_classes=css_classes or [], title=title, window=window, dialog=dialog, content=content)
         dialog_kwargs = dialog_kwargs or {}
         window_kwargs = window_kwargs or {}
         for i in (dialog_kwargs, window_kwargs): i.update(kwargs)
         if not "application" in window_kwargs:
-            window_kwargs["application"] = App.default
+            window_kwargs["application"] = App.default if App.default.get_active_window() else None
         for i in ("content_width", "content_height"):
             if i in window_kwargs:
                 window_kwargs[i.replace("content", "default")] = window_kwargs[i]
@@ -1370,24 +1391,39 @@ class PopupDialog(GObject.Object):
             if i in dialog_kwargs:
                 dialog_kwargs[i.replace("default", "content")] = dialog_kwargs[i]
                 del dialog_kwargs[i]
-        self.window = window or Adw.Window(**window_kwargs)
+        self.window_kwargs = window_kwargs
+        self.dialog_kwargs = dialog_kwargs
+        self.setup_window()
+        self.setup_dialog()
+
+    def setup_window(self):
+        if not getattr(self, "_window", None):
+            self.window = Adw.Window(**self.window_kwargs)
         self.window.set_properties(content=Adw.ToastOverlay())
-        self.dialog = dialog or Adw.Dialog(**dialog_kwargs)
-        self.dialog.set_properties(child=Adw.ToastOverlay())
-        self.dialog.popup_dialog = self.window.popup_dialog = self
-        self.title = title
-        for i in (self.window, self.dialog): self.bind_property("title", i, "title", DEFAULT_BIND)
         self.window.connect("close-request", self.__class__.do_close)
+        self.bind_property("title", self.window, "title", DEFAULT_BIND)
+        self.window.popup_dialog = self
+        for i in self.css_classes: self.window.add_css_class(i)
+
+    def setup_dialog(self):
+        if not getattr(self, "_dialog", None):
+            self.dialog = Adw.Dialog(**self.dialog_kwargs)
+        self.dialog.set_properties(child=Adw.ToastOverlay())
         self.dialog.connect("closed", self.__class__.do_close)
+        self.bind_property("title", self.dialog, "title", DEFAULT_BIND)
+        self.dialog.popup_dialog = self
+        for i in self.css_classes: self.dialog.add_css_class(i)
 
     def get_child(self):
         if self.content: return self.content.get_parent()
 
     def remove_css_class(self, i):
+        self.css_classes = [it for it in self.css_classes if not it == i]
         self.dialog.remove_css_class(i)
         self.window.remove_css_class(i)
 
     def add_css_class(self, i):
+        self.css_classes = list(set([it for it in self.css_classes] + [i]))
         self.dialog.add_css_class(i)
         self.window.add_css_class(i)
 
@@ -1408,7 +1444,7 @@ class PopupDialog(GObject.Object):
         self.doing = True
         self.reset_content()
         w, d = self.window, self.dialog
-        self.content = self.window = self.dialog = None
+        self.window = self.dialog = None
         if d:
             if d.get_mapped(): d.close()
             d.popup_dialog = None
@@ -1446,7 +1482,7 @@ class PopupDialog(GObject.Object):
 
     def present(self, a=None):
         self.doing = True
-        if self.window.get_mapped(): self.window.set_visible(False)
+        if self.window and self.window.get_mapped(): self.window.set_visible(False)
         self.reset_content()
         if self.content:
             if not self.dialog.get_property("child").get_property("child") == self.content: self.dialog.get_property("child").set_property("child", self.content)
@@ -1992,7 +2028,10 @@ class GroupsPage(Gtk.ScrolledWindow):
     def remove(self, i): self.get_child().get_child().remove(i)
 
 class Prompt(Adw.AlertDialog):
-    def __init__(self, callback=None, responses=("cancel", "confirm"), appearance=Adw.ResponseAppearance.SUGGESTED, confirm_callback=True, **kwargs):
+    DEFAULT = 0
+    SUGGESTED = 1
+    DESTRUCTIVE = 2
+    def __init__(self, callback=None, responses=("cancel", "confirm"), appearance=None, confirm_callback=True, **kwargs):
         self.callback = callback
         self.responses = responses
         self.confirm_callback = confirm_callback
@@ -2000,7 +2039,9 @@ class Prompt(Adw.AlertDialog):
         self.set_property("close-response", responses[0])
         if callback: self.connect("response", self.__class__.callback if confirm_callback else callback)
         for i in self.responses: self.add_response(i, i.title())
-        if appearance: self.set_response_appearance(self.responses[-1], appearance)
+        if appearance == None:
+            appearance = Prompt.SUGGESTED
+        self.set_response_appearance(self.responses[-1], appearance)
         Window.controller_init(self)
 
     def callback(d, r):
@@ -2411,16 +2452,198 @@ class URIRow(Adw.PreferencesRow):
         (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
         self.button.set_visible(not self.get_text() or not self.text_widget.get_property("has-focus"))
 
+class Toggle(GObject.Object):
+    child = GObject.Property(type=Gtk.Widget)
+    description = GObject.Property(type=str)
+    enabled = GObject.Property(type=bool, default=True)
+    icon_name = GObject.Property(type=str)
+    label = GObject.Property(type=str)
+    name = GObject.Property(type=str)
+    tooltip = GObject.Property(type=str)
+    use_underline = GObject.Property(type=bool, default=False)
+
+class ToggleGroup(Gtk.Box):
+    display_mode = GObject.Property(type=int, default=2)
+    LABELS = 0
+    ICONS = 1
+    BOTH = 2
+
+    active = GObject.Property(type=GObject.GType.from_name("guint"))
+
+    @GObject.Property(type=str)
+    def active_name(self): return self.toggles.get_selected_item().name if self.toggles.get_selected_item() else None
+
+    @active_name.setter
+    def active_name(self, value):
+        for n in range(self.toggles.get_n_items()):
+            if self.toggles.get_item(n).get_property("name") == value:
+                self.active = n
+                return
+        self.active = Gtk.INVALID_LIST_POSITION
+
+    can_shrink = GObject.Property(type=bool, default=True)
+
+    toggles = GObject.Property(type=Gtk.SingleSelection)
+
+    def __init__(self, toggles=None, **kwargs):
+        kwargs.setdefault("css_name", "toggle-group")
+        super().__init__(**kwargs)
+        self.toggles = Gtk.SingleSelection()
+        self.toggles.connect("notify::selected-item", self.__class__.selected_item_changed, self)
+        for i in (toggles or []): self.add(i)
+        self.bind_property("active", self.toggles, "selected", SYNC_BIND)
+        self.toggles.connect("items-changed", self.__class__.toggles_items_changed, self)
+        for i in ("display-mode",): self.connect(f"notify::{i}", self.__class__.do)
+        Task.invoke(self.do)
+
+    @staticmethod
+    def selected_item_changed(a, b, self): self.notify("active-name")
+
+    def do(self, *_):
+        while self.get_first_child():
+            i = self.get_first_child()
+            for it in getattr(i, "bindings", []): it.unbind()
+            i.unparent()
+        if not self.toggles:
+            self.active = Gtk.INVALID_LIST_POSITION
+            return
+        for n in range(self.toggles.get_n_items()):
+            i = self.toggles.get_item(n)
+            box = Gtk.Box(halign=Gtk.Align.CENTER)
+            icon = Gtk.Image()
+            icon.connect("notify::icon-name", self.__class__.button_css_update)
+            label = Gtk.Label()
+            label.connect("notify::label", self.__class__.button_css_update)
+            child = Bin()
+            for it in (icon, label, child): box.append(it)
+            b = Button(callback=self.__class__.button_set_active, t=Gtk.ToggleButton, css_name="toggle", css_classes=["toggle"], child=box)
+            b.n = n
+            b.bindings = []
+            b.bindings.append(icon.bind_property("icon-name", icon, "visible", DEFAULT_BIND, bool_bind))
+            b.bindings.append(label.bind_property("label", label, "visible", DEFAULT_BIND, bool_bind))
+            b.bindings.append(child.bind_property("child", child, "visible", DEFAULT_BIND, bool_bind))
+            b.bindings.append(self.bind_property("active", b, "active", DEFAULT_BIND, self.__class__.active_bind))
+            if self.display_mode in (self.__class__.BOTH, self.__class__.ICONS): b.bindings.append(i.bind_property("icon-name", icon, "icon-name", DEFAULT_BIND))
+            if self.display_mode in (self.__class__.BOTH, self.__class__.LABELS): b.bindings.append(i.bind_property("label", label, "label", DEFAULT_BIND))
+            b.bindings.append(i.bind_property("child", child, "child", DEFAULT_BIND))
+            b.bindings.append(i.bind_property("tooltip", b, "tooltip-text", DEFAULT_BIND))
+            b.bindings.append(i.bind_property("enabled", b, "sensitive", DEFAULT_BIND))
+            b.bindings.append(i.bind_property("use-underline", b, "use-underline", DEFAULT_BIND))
+            b.bindings.append(i.bind_property("name", b, "name", DEFAULT_BIND))
+            Gtk.Box.append(self, b)
+            if self.display_mode in (self.__class__.BOTH, self.__class__.LABELS) and not n == (self.toggles.get_n_items() - 1): Gtk.Box.append(self, Gtk.Separator())
+
+    @staticmethod
+    def toggles_items_changed(a, b, c, d=None, self=None): Task.invoke(self.do if self else d.do)
+
+    @staticmethod
+    def button_set_active(b, *_):
+        self = b.get_ancestor(ToggleGroup)
+        if not self or not b.get_active(): return
+        n = b.n
+        if n != self.active: Task.invoke(setattr, self, "active", n)
+
+    @staticmethod
+    def active_bind(b, v): return b.get_property("target").n == v
+
+    @staticmethod
+    def button_css_update(w, p):
+        self = w.get_ancestor(Gtk.ToggleButton)
+        icon, label, child = [i for i in self.get_child()]
+        (self.add_css_class if icon.get_icon_name() else self.remove_css_class)("image-button")
+        (self.add_css_class if label.get_label() else self.remove_css_class)("text-button")
+
+    def add(self, t=None):
+        if isinstance(t, Gtk.Widget): return Gtk.Box.append(self, t)
+        if not isinstance(t, Toggle): return
+        if not self.toggles.get_model(): self.toggles.set_model(List(Toggle))
+        self.toggles.get_model().append(t)
+
+    def remove(self, t=None):
+        if isinstance(t, Gtk.Widget):
+            if hasattr(t, "bindings"):
+                for i in t.bindings: i.unbind()
+                del t.bindings
+            return Gtk.Box.remove(self, t)
+        if not isinstance(t, Toggle): return
+        for n in range(self.toggles.get_n_items()):
+            i = self.toggles.get_item(n)
+            if i == t: return self.toggles.get_model().remove(n)
+
+    def remove_all(self): self.toggles.set_model(None)
+
+    def set_active(self, n): self.set_property("active", n)
+    def set_active_name(self, n): self.set_property("active-name", n)
+    def get_active(self): return self.get_property("active")
+    def get_active_name(self): return self.get_property("active-name")
+
+class InlineViewSwitcher(ToggleGroup):
+    @GObject.Property(type=Adw.ViewStack)
+    def stack(self): return getattr(self, "_stack", None)
+
+    @stack.setter
+    def stack(self, value):
+        if self.stack == value: return
+        self._stack = value
+        b = getattr(self, "stack_bind", False)
+        if b: b.unbind()
+        if self.stack:
+            self.toggles.set_model(Gtk.MapListModel.new(self.stack.get_pages(), self.__class__.page_to_toggle))
+            self.stack_bind = self.stack.bind_property("visible-child", self, "active", SYNC_BIND, self.__class__.bind, self.__class__.bind)
+        Task.invoke(self.do)
+
+    def __init__(self, stack=None, **kwargs):
+        super().__init__(**kwargs)
+        self.stack = stack
+        self.bind_property("display-mode", self, "css-classes", DEFAULT_BIND, self.__class__.css_bind)
+
+    @staticmethod
+    def bind(b, v):
+        pages = b.get_property("source").get_pages()
+        if not pages: return None
+        if type(v) == int: return pages.get_item(v).get_child()
+        if not v: return 0
+        for n in range(pages.get_n_items()):
+            if pages.get_item(n).get_child() == v: return n
+        return 0
+
+    @staticmethod
+    def css_bind(b, v):
+        self = b.get_property("source")
+        return ["labels" if v == self.__class__.LABELS else "icons" if v == self.__class__.ICONS else "both"]
+
+    @staticmethod
+    def page_to_toggle(i):
+        t = Toggle(name=i.get_name())
+        i.bind_property("title", t, "tooltip", DEFAULT_BIND)
+        i.bind_property("icon-name", t, "icon-name", DEFAULT_BIND)
+        i.bind_property("title", t, "label", DEFAULT_BIND)
+        return t
+
+    @staticmethod
+    def visible_changed(stack, b, self):
+        visible = stack.get_visible_child_name()
+        group = self.get_child()
+        group.changing = True
+        for i in group.get_toggles(): i.set_active(i.toggle.get_property("name") == visible)
+        group.changing = False
+
+    @staticmethod
+    def do_change(group, c=None):
+        self = group.get_parent()
+        if not self or not self.stack: return
+        if group.active != Gtk.INVALID_LIST_POSITION:
+            pages = [i for i in self.stack.get_pages()]
+            self.stack.set_visible_child(pages[int(group.active)].get_child())
+
 class ToggleGroupRow(Adw.ActionRow):
-    togglegroup = GObject.Property(type=Adw.ToggleGroup)
+    togglegroup = GObject.Property(type=ToggleGroup)
     active = GObject.Property(type=str)
     def __init__(self, toggles=None, **kwargs):
-        toggles = toggles or []
         super().__init__(overflow=Gtk.Overflow.HIDDEN, **kwargs)
         self.add_css_class("togglegroup")
-        self.togglegroup = Adw.ToggleGroup(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
-        self.togglegroup.bind_property("active-name", self, "active", SYNC_BIND)
-        for i in toggles: self.togglegroup.add(i)
+        self.togglegroup = ToggleGroup(toggles=toggles, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        self.bind_property("active", self.togglegroup, "active-name", SYNC_BIND)
         self.add_suffix(self.togglegroup)
 
 class ScaleRow(Adw.ActionRow):
@@ -4956,204 +5179,6 @@ class Log(Adw.Window):
             Task.invoke(self.box.append, self.text_to_label(text.strip(), css_name="log"), log=False)
             if self.opened and not self.get_visible(): Task.invoke(self.present, log=False)
 
-if not hasattr(Adw, "ToggleGroup"):
-    class Toggle(GObject.Object):
-        child = GObject.Property(type=Gtk.Widget)
-        description = GObject.Property(type=str)
-        enabled = GObject.Property(type=bool, default=True)
-        icon_name = GObject.Property(type=str)
-        label = GObject.Property(type=str)
-        name = GObject.Property(type=str)
-        tooltip = GObject.Property(type=str)
-        use_underline = GObject.Property(type=bool, default=False)
-        def __init__(self, **kwargs): super().__init__(**kwargs)
-    Adw.Toggle = Toggle
-
-    class ToggleButton(Gtk.ToggleButton):
-        @GObject.Property(type=Adw.Toggle)
-        def toggle(self): return getattr(self, "_toggle", None)
-
-        @toggle.setter
-        def toggle(self, value):
-            self._toggle = value
-            for i in self.bindings: i.unbind()
-            self.bindings = []
-            icon, label, child = [i for i in self.get_child()]
-            if self.toggle:
-                self.bindings.append(self.toggle.bind_property("icon-name", icon, "icon-name", DEFAULT_BIND))
-                self.bindings.append(self.toggle.bind_property("label", label, "label", DEFAULT_BIND))
-                self.bindings.append(self.toggle.bind_property("child", child, "child", DEFAULT_BIND))
-                self.bindings.append(self.toggle.bind_property("tooltip", self, "tooltip-text", DEFAULT_BIND))
-                self.bindings.append(self.toggle.bind_property("enabled", self, "sensitive", DEFAULT_BIND))
-                self.bindings.append(self.toggle.bind_property("use-underline", self, "use-underline", DEFAULT_BIND))
-                self.bindings.append(self.toggle.bind_property("name", self, "name", DEFAULT_BIND))
-
-        def __init__(self, toggle=None):
-            box = Gtk.Box(halign=Gtk.Align.CENTER)
-            super().__init__(css_name="toggle", css_classes=["toggle"], child=box)
-            self.bindings = []
-            icon = Gtk.Image()
-            icon.bind_property("icon-name", icon, "visible", DEFAULT_BIND, bool_bind)
-            label = Gtk.Label()
-            label.bind_property("label", label, "visible", DEFAULT_BIND, bool_bind)
-            child = Bin()
-            child.bind_property("child", child, "visible", DEFAULT_BIND, bool_bind)
-            for i in (icon, label, child): box.append(i)
-            self.toggle = toggle
-            self.connect("notify::active", self.__class__.changed)
-
-        @staticmethod
-        def changed(self, p=None):
-            group = self.get_parent()
-            if not group or group.changing: return
-            Task.invoke(group.set_active, [i for i in group.get_toggles()].index(self))
-
-    class ToggleGroup(Gtk.Box):
-        @GObject.Property(type=float)
-        def active(self): return getattr(self, "_active", Gtk.INVALID_LIST_POSITION)
-
-        @active.setter
-        def active(self, value):
-            self.changing = True
-            self._active = value
-            for n, i in enumerate(self.get_toggles()): i.set_active(n == value)
-            self.changing = False
-
-        @GObject.Property(type=str)
-        def active_name(self):
-            if not self.toggles or self.active == Gtk.INVALID_LIST_POSITION or self.active > len(self.toggles): return None
-            return self.toggles[int(self.active)].get_property("name")
-
-        @active_name.setter
-        def active_name(self, value):
-            if not value: return self.set_active(Gtk.INVALID_LIST_POSITION)
-            for n, i in enumerate(self.toggles):
-                if i.get_property("name") == value: return self.set_active(n)
-            self.set_active(Gtk.INVALID_LIST_POSITION)
-
-        can_shrink = GObject.Property(type=bool, default=True)
-
-        def __init__(self, **kwargs):
-            super().__init__(css_name="toggle-group", **kwargs)
-            self.toggles = []
-
-        def do(self):
-            while self.get_first_child(): self.get_first_child().unparent()
-            self._active = Gtk.INVALID_LIST_POSITION
-            if not self.toggles: return
-            for i in self.toggles: Gtk.Box.append(self, ToggleButton(toggle=i))
-
-        def add(self, t=None):
-            if isinstance(t, Gtk.Widget): return Gtk.Box.append(self, t)
-            if not isinstance(t, Adw.Toggle): return
-            self.toggles.append(t)
-            self.do()
-
-        def remove(self, t=None):
-            if isinstance(t, Gtk.Widget):
-                if hasattr(t, "bindings"):
-                    for i in t.bindings: i.unbind()
-                    del t.bindings
-                return Gtk.Box.remove(self, t)
-            if not isinstance(t, Adw.Toggle): return
-            if t in self.toggles: self.toggles.remove(t)
-            self.do()
-
-        def remove_all(self):
-            self.toggles = []
-            self.do()
-
-        def get_toggles(self): return [i for i in self if isinstance(i, ToggleButton)]
-
-        def set_active(self, n): self.set_property("active", n)
-        def set_active_name(self, n): self.set_property("active-name", n)
-        def get_active(self): return self.get_property("active")
-        def get_active_name(self): return self.get_property("active-name")
-
-    Adw.ToggleGroup = ToggleGroup
-
-    class InlineViewSwitcher(Bin):
-        display_mode = GObject.Property(type=int)
-
-        @GObject.Property(type=Adw.ViewStack)
-        def stack(self): return getattr(self, "_stack", None)
-
-        @stack.setter
-        def stack(self, value):
-            if self.stack == value: return
-            if self.stack:
-                for n in range(2):
-                    s = f"viewswitcher_signal_{n + 1}"
-                    if hasattr(self.stack, s): self.stack.get_pages().disconnect(getattr(self.stack, s))
-            self._stack = value
-            if self.stack:
-                self.stack.viewswitcher_signal_1 = self.stack.get_pages().connect("items-changed", self.__class__.do, self)
-                self.stack.viewswitcher_signal_2 = self.stack.connect("notify::visible-child", self.__class__.visible_changed, self)
-            Task.invoke(self.do)
-
-        def __init__(self, stack=None, display_mode=1, **kwargs):
-            super().__init__(css_name="inline-view-switcher", child=Adw.ToggleGroup(), **kwargs)
-            self.bindings = []
-            self.get_child().connect("notify::active", self.__class__.do_change)
-            self.display_mode = display_mode
-            self.stack = stack
-            self.connect("notify::display-mode", self.__class__.do)
-
-        @staticmethod
-        def visible_changed(stack, b, self):
-            visible = stack.get_visible_child_name()
-            group = self.get_child()
-            group.changing = True
-            for i in group.get_toggles(): i.set_active(i.toggle.get_property("name") == visible)
-            group.changing = False
-
-        @staticmethod
-        def do_change(group, c=None):
-            self = group.get_parent()
-            if not self or not self.stack: return
-            if group.active != Gtk.INVALID_LIST_POSITION:
-                pages = [i for i in self.stack.get_pages()]
-                self.stack.set_visible_child(pages[int(group.active)].get_child())
-
-        def do(self, a=None, c=None):
-            for i in self.bindings: i.unbind()
-            self.bindings = []
-            if c:
-                self = c
-            d = "labels" if self.display_mode == Adw.InlineViewSwitcherDisplayMode.LABELS else "icons" if self.display_mode == Adw.InlineViewSwitcherDisplayMode.ICONS else "both"
-            self.get_child().set_css_classes([d])
-            l = []
-            selected_n = Gtk.INVALID_LIST_POSITION
-            if self.stack:
-                for n, i in enumerate(self.stack.get_pages()):
-                    t = Adw.Toggle(name=i.get_name())
-                    if d == "icons": self.bindings.append(i.bind_property("title", t, "tooltip", DEFAULT_BIND))
-                    if d in ("icons", "both"): self.bindings.append(i.bind_property("icon-name", t, "icon-name", DEFAULT_BIND))
-                    if d in ("labels", "both"): self.bindings.append(i.bind_property("title", t, "label", DEFAULT_BIND))
-                    l.append(t)
-                    if self.stack.get_pages().is_selected(n):
-                        selected_n = n
-            if hasattr(self.get_child(), "do"):
-                self.get_child().toggles = l
-                self.get_child().do()
-                if  d in ("labels", "both"):
-                    for i in self.get_child().get_toggles():
-                        if not i == self.get_child().get_last_child(): self.get_child().insert_child_after(Gtk.Separator(), i)
-            else:
-                self.get_child().remove_all()
-                for i in l: self.get_child().add(i)
-            self.get_child().set_active(selected_n)
-
-    Adw.InlineViewSwitcherDisplayMode = Adw.InlineViewSwitcher = InlineViewSwitcher
-    Adw.InlineViewSwitcherDisplayMode.LABELS = 0
-    Adw.InlineViewSwitcherDisplayMode.ICONS = 1
-    Adw.InlineViewSwitcherDisplayMode.BOTH = 2
-    App.UTILS_CSS += """
-    toggle-group { border-spacing: 2px; }
-    toggle-group:not(.icons) > toggle > box { border-spacing: 6px; }
-    toggle-group:not(.icons) > toggle { padding: 0px 10px; }
-    """.lstrip()
-
 App.UTILS_CSS += """
 :root { --color-1: var(--window-bg-color); --color-2: var(--window-bg-color); --color-3: var(--window-bg-color); }
 masonry view { border-spacing: 10px; margin: 10px; }
@@ -5268,4 +5293,7 @@ window.alert { min-height: 0px; }
 .autocomplete listview row:last-child { margin: 0px; }
 
 toolbarview > revealer > windowhandle > box { padding: 3px 0px; }
+toggle-group { border-spacing: 2px; }
+toggle-group:not(.icons) > toggle > box { border-spacing: 6px; }
+toggle-group:not(.icons) > toggle { padding: 0px 10px; }
 """.strip()
