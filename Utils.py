@@ -2152,7 +2152,7 @@ class EntryPrompt(Prompt):
     def __init__(self, callback=None, multiline=False, appearance=Adw.ResponseAppearance.SUGGESTED, password=False, **kwargs):
         extra_child = PasswordRow(title="Password") if password else Gtk.TextView() if multiline else EntryRow()
         if not multiline: extra_child.connect("activate", self.__class__.activate)
-        if isinstance(extra_child, Adw.PreferencesRow):
+        if isinstance(extra_child, PreferencesRow):
             g = RowsGroup()
             g.add(extra_child)
             extra_child = g
@@ -2183,19 +2183,25 @@ class EntryPrompt(Prompt):
         e.get_ancestor(Adw.Dialog).emit("response", "confirm")
         e.get_ancestor(Adw.Dialog).close()
 
+class PreferencesRow(Adw.PreferencesRow):
+    def __init__(self, **kwargs): super().__init__(**kwargs)
+
 class ActionRow(Adw.ActionRow):
     def __init__(self, **kwargs): super().__init__(**kwargs)
 
 class SwitchRow(ActionRow):
     active = GObject.Property(type=bool, default=False)
     def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        s = Gtk.Switch()
-        self.add_suffix(s)
-        self.bind_property("active", s, "active", SYNC_BIND)
+        super().__init__(activatable=True, **kwargs)
+        self.connect("activated", self.__class__.activated)
+        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.add_suffix(self.switch)
+        self.bind_property("active", self.switch, "active", SYNC_BIND)
 
     def set_active(self, v): setattr(self, "active", v)
     def get_active(self): return getattr(self, "active")
+
+    def activated(self): self.switch.emit("activate")
 
 class LabelRow(ActionRow):
     label = GObject.Property(type=str)
@@ -2303,7 +2309,7 @@ class Tag(Gtk.Button):
         tag = b.get_ancestor(Tag)
         self.set_property("tags", [i.tag for i in self.wrapbox if isinstance(i, Tag) and not i == tag])
 
-class TagRow(Adw.PreferencesRow):
+class TagRow(PreferencesRow):
     @GObject.Property(type=GObject.Strv)
     def tags(self): return getattr(self, "_tags", [])
 
@@ -2456,7 +2462,7 @@ class MenuSpinRow(Gtk.Box):
         self.append(Gtk.SpinButton(digits=len(str(prop.default_value)) - 1 if isinstance(prop.default_value, float) else 1, halign=Gtk.Align.END, hexpand=True, adjustment=Gtk.Adjustment.new(prop.default_value, prop.minimum, prop.maximum, step_increment, 0, 0)))
         parent.bind_property(prop.name, self.get_last_child(), "value", SYNC_BIND)
 
-class TextRow(Adw.PreferencesRow):
+class TextRow(PreferencesRow):
     text = GObject.Property(type=str)
     text_widget = GObject.Property(type=Gtk.TextView)
     def __init__(self, title=""):
@@ -2464,7 +2470,6 @@ class TextRow(Adw.PreferencesRow):
         overlay = Gtk.Overlay(child=text)
         super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=True, focusable=False, activatable=True, title=title, child=overlay)
         self.text_widget = text
-        self.add_css_class("entry")
         text.set_css_classes([])
         placeholder = Gtk.Label(can_target=False, can_focus=False, css_name="placeholder", label=title, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         overlay.add_overlay(placeholder)
@@ -2484,40 +2489,58 @@ class TextRow(Adw.PreferencesRow):
         (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
         (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
 
-class EntryRow(Adw.PreferencesRow):
+class EntryRow(PreferencesRow):
     text = GObject.Property(type=str)
     text_widget = GObject.Property(type=Gtk.Widget)
     placeholder = GObject.Property(type=Gtk.Label)
     button = GObject.Property(type=Gtk.Button)
     hide_button = GObject.Property(type=bool, default=True)
+    show_apply_button = GObject.Property(type=bool, default=False)
+
+    @GObject.Signal
+    def apply(self): return
+
     def __init__(self, single_line=True, **kwargs):
         overlay = Gtk.Overlay()
         if single_line:
             child = overlay
         else:
             child = Gtk.ScrolledWindow(propagate_natural_height=True, child=overlay)
-        super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=True, focusable=False, activatable=True, child=child, **kwargs)
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=False, focusable=False, activatable=True, child=child, **kwargs)
         self.add_css_class("entry")
         if single_line:
             self.text_widget = Gtk.Text()
         else:
             self.text_widget = Gtk.TextView(vscroll_policy=Gtk.ScrollablePolicy.NATURAL, wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         self.text_widget.set_css_classes([])
-        self.placeholder = Gtk.Label(can_target=False, can_focus=False, css_name="placeholder", valign=Gtk.Align.START, halign=Gtk.Align.START)
+        self.placeholder = Gtk.Label(can_target=False, can_focus=False, focus_on_click=False, css_name="placeholder", valign=Gtk.Align.START, halign=Gtk.Align.START)
         self.placeholder.bind_property("label", self.placeholder, "visible", DEFAULT_BIND, bool_bind)
         self.bind_property("title", self.placeholder, "label", DEFAULT_BIND)
-        self.button = Button(focusable=False, can_focus=False, valign=Gtk.Align.START, halign=Gtk.Align.END, icon_name="document-edit", css_classes=["flat"], tooltip_text="", callback=self.__class__.do_button)
+        self.button = Button(can_focus=False, focusable=False, focus_on_click=False, icon_name="document-edit", css_classes=["flat"], tooltip_text="", callback=self.__class__.do_button)
         self.text_widget.connect("notify::has-focus", self.__class__.text_changed)
+        self.button.connect("notify::has-focus", self.__class__.text_changed)
         self.bind_property("text", self.text_widget.get_buffer(), "text", SYNC_BIND)
         self.connect("notify::text", self.__class__.text_changed)
-        overlay.add_overlay(self.placeholder)
-        overlay.add_overlay(self.button)
         overlay.set_child(self.text_widget)
+        overlay.add_overlay(self.placeholder)
+        self.apply_button = Button(focus_on_click=False, icon_name="adw-entry-apply", css_classes=["suggested-action", "circular", "apply-button"], callback=self.__class__.button_apply)
+        self.apply_button.connect("notify::has-focus", self.__class__.text_changed)
+        box = Gtk.Box(valign=Gtk.Align.START, halign=Gtk.Align.END)
+        overlay.add_overlay(box)
+        for i in (self.apply_button, self.button): box.append(i)
         Task.invoke(self.__class__.text_changed, self, None)
 
+    @staticmethod
+    def button_apply(b):
+        self = b.get_ancestor(EntryRow)
+        if self: self.emit("apply")
+
+    def get_show_apply_button(self): return getattr(self, "show_apply_button")
+    def set_show_apply_button(self, v): setattr(self, "show_apply_button", v)
     def get_text(self): return self.get_property("text")
     def set_text(self, t=""): return self.set_property("text", t)
-    def do_activate(self): self.text_widget.grab_focus()
+    def do_activate(self):
+        if self.get_root() and not (self.get_root().get_focus() and self.get_root().get_focus().get_ancestor(EntryRow) == self): self.text_widget.grab_focus()
 
     @staticmethod
     def do_button(b):
@@ -2530,13 +2553,15 @@ class EntryRow(Adw.PreferencesRow):
         if not self: return
         (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
         (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
-        if self.hide_button: self.button.set_visible(not self.get_text() or not self.text_widget.get_property("has-focus"))
+        v = self.text_widget.get_property("has-focus")
+        self.apply_button.set_visible((self.button.get_property("has-focus") or self.apply_button.get_property("has-focus") or v) and self.show_apply_button)
+        if self.hide_button: self.button.set_visible(not self.apply_button.get_visible() and (not self.get_text() or not v))
 
 class PasswordRow(EntryRow):
     def __init__(self, **kwargs):
         super().__init__(hide_button=False, **kwargs)
         self.text_widget.set_properties(input_purpose=Gtk.InputPurpose.PASSWORD, visibility=False)
-        self.button.set_tooltip_text("Hide Text")
+        self.button.set_properties(tooltip_text="Hide Text", focus_on_click=True, can_focus=True, focusable=True)
         self.button.bind_property("tooltip-text", self.button, "icon-name", DEFAULT_BIND, self.__class__.icon_bind)
         self.button.bind_property("tooltip-text", self.text_widget, "visibility", DEFAULT_BIND, self.__class__.tooltip_bind)
 
@@ -2556,7 +2581,7 @@ class URIRow(EntryRow):
         self.set_title(placeholder or self.get_title() or "URI" + ("s" if self.multiple else ""))
         self.add_css_class("uri")
         if self.multiple: self.add_css_class("multiple")
-        self.button.set_properties(icon_name="folder-open-symbolic", tooltip_text="Open File" + ("s" if self.multiple else ""))
+        self.button.set_properties(icon_name="folder-open-symbolic", tooltip_text="Open File" + ("s" if self.multiple else ""), focus_on_click=True, can_focus=True, focusable=True)
 
     @staticmethod
     def do_button(b):
@@ -3601,8 +3626,10 @@ class MediaControls(Gtk.Box):
     @staticmethod
     def duration_bind(b, v): return v > 0
 
+Avatar = Adw.Avatar
+
 class Media(Gtk.Overlay):
-    avatar = GObject.Property(type=Adw.Avatar)
+    avatar = GObject.Property(type=Avatar)
     picture = GObject.Property(type=Gtk.Widget)
     controls = GObject.Property(type=MediaControls)
     scrolled_window = GObject.Property(type=Gtk.ScrolledWindow)
@@ -3616,7 +3643,7 @@ class Media(Gtk.Overlay):
         super().__init__(child=Gtk.GraphicsOffload(), **kwargs)
         self.should_controls = controls
         if avatar:
-            self.avatar = Adw.Avatar()
+            self.avatar = Avatar()
             self.avatar.old_css = self.avatar.get_css_classes()
             self.avatar.text = ""
             self.avatar.connect("notify::text", self.__class__.avatar_text_changed)
@@ -4417,7 +4444,7 @@ class Online:
         w = PopupDialog(content=ToolbarView(extend_content_to_top_edge=True, content=view), title=uri, content_width=800, content_height=800)
         w.view = view
         w.get_content().add_css_class("dark-blur-background")
-        h = Gtk.HeaderBar()
+        h = HeaderBar()
         h.pack_end(PopupDialogButton())
         w.get_content().add_top_bar(h)
         w.do_closed = Online.do_write_manual_intervention_data
@@ -5241,7 +5268,7 @@ class Log(Adw.Window):
         self.bind_property("empty", empty, "visible", DEFAULT_BIND)
         toolbar = ToolbarView(vexpand=True, content=overlay)
         overlay.add_overlay(empty)
-        header = Gtk.HeaderBar()
+        header = HeaderBar()
         d = dict((i, self.__class__.__name__.lower() + "." + i.lower().replace(" ", "-")) for i in ("Toast", "Online", "Task", "Palette", "MediaStream", "PaintableTask"))
         m = Menu(d)
         f = get_variant(False)
@@ -5448,7 +5475,8 @@ row.entry overlay > placeholder { transition: all 0.2s; margin: 20px 0px 0px 12p
 row.entry.has-text overlay > placeholder,
 row.entry.focused overlay > placeholder { margin: 12px 0px 0px 14px; font-size: 12px;  }
 
-row.entry overlay button { margin: 12px 12px 0px 0px; background: none; }
+row.entry overlay > box { border-spacing: 6px; margin: 12px 12px 0px 0px; }
+row.entry overlay button.flat { background: none; }
 row.entry scrolledwindow scrollbar { padding: 0px; }
 row.entry:not(.focused) overlay > text,
 row.entry:not(.focused) overlay > textview { margin-right: 54px; }
