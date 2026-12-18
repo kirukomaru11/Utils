@@ -640,6 +640,19 @@ class Spinner(Gtk.Image):
             cls._paintable = Gtk.IconPaintable.new_for_file(i.get_file(), 1, 1)
         return cls._paintable
 
+class Clamp(Bin):
+    maximum_size = GObject.Property(type=int, default=600)
+    tightening_threshold = GObject.Property(type=int, default=400)
+    unit = GObject.Property(type=Adw.LengthUnit, default=Adw.LengthUnit.PX)
+    def __init__(self, child=None, bind=True, **kwargs):
+        kwargs.setdefault("unit", Adw.LengthUnit.PX)
+        Gtk.Widget.__init__(self, **kwargs)
+        l = Adw.ClampLayout()
+        for i in ("maximum-size", "tightening-threshold", "unit"): self.bind_property(i, l, i, DEFAULT_BIND)
+        if bind: self.bind_property("maximum-size", self, "tightening-threshold", DEFAULT_BIND)
+        self.set_layout_manager(l)
+        self.child = child
+
 class ListBinding:
     def __new__(cls, source, source_prop, target, target_prop, item="", convert=None):
         if item:
@@ -1980,6 +1993,9 @@ class TimedButton(Gtk.Button):
         cr.set_source_rgba(color.red, color.green, color.blue, color.alpha)
         cr.fill()
 
+class WrapBox(Adw.WrapBox):
+    def __init__(self, **kwargs): super().__init__(**kwargs)
+
 class MasonryColumn(Gtk.Box):
     def __init__(self): super().__init__(orientation=Gtk.Orientation.VERTICAL, css_name="column", valign=Gtk.Align.START)
 
@@ -2091,6 +2107,9 @@ class Masonry(Gtk.ScrolledWindow):
                     return True
         return Gtk.ScrolledWindow.do_focus(self, d)
 
+class RowsGroup(Adw.PreferencesGroup):
+    def __init__(self, **kwargs): super().__init__(**kwargs)
+
 class GroupsPage(Gtk.ScrolledWindow):
     def __init__(self): super().__init__(child=Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["groups"]))
 
@@ -2098,7 +2117,7 @@ class GroupsPage(Gtk.ScrolledWindow):
         if isinstance(i, Gtk.ListBoxRow):
             group = self.get_group(-1)
             if not group:
-                group = Adw.PreferencesGroup()
+                group = RowsGroup()
                 self.add(group)
             group.add(i)
         else: self.get_child().get_child().append(i)
@@ -2136,14 +2155,14 @@ class EntryPrompt(Prompt):
         if not multiline: extra_child.connect("activate", self.__class__.activate)
         if isinstance(extra_child, Adw.PreferencesRow):
             if isinstance(extra_child, Adw.EntryRow): extra_child.bind_property("title", extra_child.get_template_child(Adw.EntryRow, "title"), "visible", DEFAULT_BIND, bool_bind)
-            g = Adw.PreferencesGroup()
+            g = RowsGroup()
             g.add(extra_child)
             extra_child = g
         kwargs["extra_child"] = extra_child
         Prompt.__init__(self, callback=callback, appearance=appearance, **kwargs)
         self.add_css_class("entry-prompt")
 
-    def get_child(self): return self.get_extra_child().get_row(0) if isinstance(self.get_extra_child(), Adw.PreferencesGroup) else self.get_extra_child()
+    def get_child(self): return self.get_extra_child().get_row(0) if isinstance(self.get_extra_child(), RowsGroup) else self.get_extra_child()
 
     def get_text(self): return self.get_child().get_buffer().get_property("text") if isinstance(self.get_child(), Gtk.TextView) else self.get_child().get_text()
 
@@ -2289,7 +2308,7 @@ class TagRow(Adw.PreferencesRow):
     allow_duplicates = GObject.Property(type=bool, default=False)
     new = GObject.Property(type=Gtk.Button)
     button = GObject.Property(type=Gtk.Button)
-    wrapbox = GObject.Property(type=Adw.WrapBox)
+    wrapbox = GObject.Property(type=WrapBox)
     prompt = GObject.Property(type=Gtk.Widget)
 
     def __init__(self, tags=None, activate=None, title="Tag", tag_class="", tag=None, drag=True, **kwargs):
@@ -2300,7 +2319,7 @@ class TagRow(Adw.PreferencesRow):
         self.new = Button(callback=self.__class__.button_activate, css_classes=("circular",), tooltip_text="Add", icon_name="list-add")
         self.prompt = EntryPrompt(self.__class__.prompt_activate, heading=f"New {tag or title.rstrip('s')}")
         self.prompt.tagrow = self
-        self.button, self.wrapbox = Button(overflow=Gtk.Overflow.HIDDEN, callback=self.__class__.button_activate, css_classes=("flat",), child=Gtk.Box(halign=Gtk.Align.CENTER)), Adw.WrapBox(child_spacing=4, line_spacing=4)
+        self.button, self.wrapbox = Button(overflow=Gtk.Overflow.HIDDEN, callback=self.__class__.button_activate, css_classes=("flat",), child=Gtk.Box(halign=Gtk.Align.CENTER)), WrapBox(child_spacing=4, line_spacing=4)
         self.wrapbox.tag = Gtk.Label(css_name="drag-tag")
         self.button.get_child().append(Gtk.Image(icon_name="list-add-symbolic"))
         self.button.get_child().append(Gtk.Label(css_classes=("heading",), label=f"Add {title}"))
@@ -2395,7 +2414,7 @@ class TagRow(Adw.PreferencesRow):
         self = e.get_widget()
         w = self.pick(x, y, Gtk.PickFlags.DEFAULT)
         if e.get_current_button() == 1:
-            if isinstance(w, Adw.WrapBox): self.__class__.button_activate(w)
+            if isinstance(w, WrapBox): self.__class__.button_activate(w)
             return False
         if w and w.get_ancestor(self.tag_class) and self.activate:
             self.activate(w.get_ancestor(self.tag_class), e.get_current_button())
