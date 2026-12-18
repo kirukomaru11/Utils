@@ -593,8 +593,6 @@ class HeaderBar(Gtk.HeaderBar):
         m = v.get_navigation_stack()
         b.set_visible(m.get_n_items() > 1)
 
-Gtk.HeaderBar = HeaderBar
-
 class StatusPage(Gtk.Box):
     icon_name = GObject.Property(type=str)
     title = GObject.Property(type=str)
@@ -644,11 +642,12 @@ class Clamp(Bin):
     maximum_size = GObject.Property(type=int, default=600)
     tightening_threshold = GObject.Property(type=int, default=400)
     unit = GObject.Property(type=Adw.LengthUnit, default=Adw.LengthUnit.PX)
+    orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
     def __init__(self, child=None, bind=True, **kwargs):
         kwargs.setdefault("unit", Adw.LengthUnit.PX)
         Gtk.Widget.__init__(self, **kwargs)
         l = Adw.ClampLayout()
-        for i in ("maximum-size", "tightening-threshold", "unit"): self.bind_property(i, l, i, DEFAULT_BIND)
+        for i in ("maximum-size", "tightening-threshold", "unit", "orientation"): self.bind_property(i, l, i, DEFAULT_BIND)
         if bind: self.bind_property("maximum-size", self, "tightening-threshold", DEFAULT_BIND)
         self.set_layout_manager(l)
         self.child = child
@@ -2151,10 +2150,9 @@ class Prompt(Adw.AlertDialog):
 class EntryPrompt(Prompt):
     default_text = GObject.Property(type=str)
     def __init__(self, callback=None, multiline=False, appearance=Adw.ResponseAppearance.SUGGESTED, password=False, **kwargs):
-        extra_child = PasswordRow(title="Password") if password else Gtk.TextView() if multiline else Adw.EntryRow()
+        extra_child = PasswordRow(title="Password") if password else Gtk.TextView() if multiline else EntryRow()
         if not multiline: extra_child.connect("activate", self.__class__.activate)
         if isinstance(extra_child, Adw.PreferencesRow):
-            if isinstance(extra_child, Adw.EntryRow): extra_child.bind_property("title", extra_child.get_template_child(Adw.EntryRow, "title"), "visible", DEFAULT_BIND, bool_bind)
             g = RowsGroup()
             g.add(extra_child)
             extra_child = g
@@ -2176,7 +2174,7 @@ class EntryPrompt(Prompt):
 
     @staticmethod
     def on_map(d):
-        if isinstance(d.get_child(), Gtk.Editable): d.get_child().set_text(d.default_text or "")
+        if isinstance(d.get_child(), Gtk.Editable) or isinstance(d.get_child(), EntryRow): d.get_child().set_text(d.default_text or "")
         else: d.get_child().get_buffer().set_text(d.default_text or "")
         if d.get_mapped(): d.get_child().grab_focus()
 
@@ -2185,7 +2183,21 @@ class EntryPrompt(Prompt):
         e.get_ancestor(Adw.Dialog).emit("response", "confirm")
         e.get_ancestor(Adw.Dialog).close()
 
-class LabelRow(Adw.ActionRow):
+class ActionRow(Adw.ActionRow):
+    def __init__(self, **kwargs): super().__init__(**kwargs)
+
+class SwitchRow(ActionRow):
+    active = GObject.Property(type=bool, default=False)
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        s = Gtk.Switch()
+        self.add_suffix(s)
+        self.bind_property("active", s, "active", SYNC_BIND)
+
+    def set_active(self, v): setattr(self, "active", v)
+    def get_active(self): return getattr(self, "active")
+
+class LabelRow(ActionRow):
     label = GObject.Property(type=str)
     def __init__(self, title="", subtitle="", label="", **kwargs):
         super().__init__(overflow=Gtk.Overflow.HIDDEN, title=title, subtitle=subtitle)
@@ -2197,7 +2209,7 @@ class LabelRow(Adw.ActionRow):
         self.add_suffix(label)
         self.bind_property("label", label, "label", DEFAULT_BIND)
 
-class DateRow(Adw.ActionRow):
+class DateRow(ActionRow):
     date = GObject.Property(type=GLib.DateTime)
 
     def __init__(self, **kwargs):
@@ -2218,7 +2230,7 @@ class DateRow(Adw.ActionRow):
                 self.bind_property("date", i, "text", SYNC_BIND, self.__class__.number_bind, self.__class__.number_bind)
             i.set_properties(valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
             box.append(i)
-        self.add_suffix(Adw.Clamp(maximum_size=140, tightening_threshold=140, unit=Adw.LengthUnit.PX, child=box))
+        self.add_suffix(Clamp(maximum_size=140, child=box))
 
     @staticmethod
     def date_changed(calendar, prop):
@@ -2472,15 +2484,64 @@ class TextRow(Adw.PreferencesRow):
         (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
         (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
 
-class PasswordRow(Adw.EntryRow):
-    def __init__(self, **kwargs):
-        super().__init__(input_purpose=Gtk.InputPurpose.PASSWORD, **kwargs)
-        text = self.get_template_child(Adw.EntryRow, "text")
-        text.set_visibility(False)
-        self.add_suffix(Button(css_classes=["flat"], valign=Gtk.Align.CENTER, tooltip_text="Hide Text", callback=self.__class__.toggle, bindings=[(None, "tooltip-text", None, "icon-name", DEFAULT_BIND, self.__class__.icon_bind), (None, "tooltip-text", text, "visibility", DEFAULT_BIND, self.__class__.tooltip_bind) ]))
+class EntryRow(Adw.PreferencesRow):
+    text = GObject.Property(type=str)
+    text_widget = GObject.Property(type=Gtk.Widget)
+    placeholder = GObject.Property(type=Gtk.Label)
+    button = GObject.Property(type=Gtk.Button)
+    hide_button = GObject.Property(type=bool, default=True)
+    def __init__(self, single_line=True, **kwargs):
+        overlay = Gtk.Overlay()
+        if single_line:
+            child = overlay
+        else:
+            child = Gtk.ScrolledWindow(propagate_natural_height=True, child=overlay)
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=True, focusable=False, activatable=True, child=child, **kwargs)
+        self.add_css_class("entry")
+        if single_line:
+            self.text_widget = Gtk.Text()
+        else:
+            self.text_widget = Gtk.TextView(vscroll_policy=Gtk.ScrollablePolicy.NATURAL, wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
+        self.text_widget.set_css_classes([])
+        self.placeholder = Gtk.Label(can_target=False, can_focus=False, css_name="placeholder", valign=Gtk.Align.START, halign=Gtk.Align.START)
+        self.placeholder.bind_property("label", self.placeholder, "visible", DEFAULT_BIND, bool_bind)
+        self.bind_property("title", self.placeholder, "label", DEFAULT_BIND)
+        self.button = Button(focusable=False, can_focus=False, valign=Gtk.Align.START, halign=Gtk.Align.END, icon_name="document-edit", css_classes=["flat"], tooltip_text="", callback=self.__class__.do_button)
+        self.text_widget.connect("notify::has-focus", self.__class__.text_changed)
+        self.bind_property("text", self.text_widget.get_buffer(), "text", SYNC_BIND)
+        self.connect("notify::text", self.__class__.text_changed)
+        overlay.add_overlay(self.placeholder)
+        overlay.add_overlay(self.button)
+        overlay.set_child(self.text_widget)
+        Task.invoke(self.__class__.text_changed, self, None)
+
+    def get_text(self): return self.get_property("text")
+    def set_text(self, t=""): return self.set_property("text", t)
+    def do_activate(self): self.text_widget.grab_focus()
 
     @staticmethod
-    def toggle(b): b.set_tooltip_text(("Show" if "Hide" in b.get_tooltip_text() else "Hide") + " Text")
+    def do_button(b):
+        self = b.get_ancestor(EntryRow)
+        if self: self.text_widget.grab_focus()
+
+    @staticmethod
+    def text_changed(self, b):
+        self = self.get_ancestor(EntryRow)
+        if not self: return
+        (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
+        (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
+        if self.hide_button: self.button.set_visible(not self.get_text() or not self.text_widget.get_property("has-focus"))
+
+class PasswordRow(EntryRow):
+    def __init__(self, **kwargs):
+        super().__init__(hide_button=False, **kwargs)
+        self.text_widget.set_properties(input_purpose=Gtk.InputPurpose.PASSWORD, visibility=False)
+        self.button.set_tooltip_text("Hide Text")
+        self.button.bind_property("tooltip-text", self.button, "icon-name", DEFAULT_BIND, self.__class__.icon_bind)
+        self.button.bind_property("tooltip-text", self.text_widget, "visibility", DEFAULT_BIND, self.__class__.tooltip_bind)
+
+    @staticmethod
+    def do_button(b): b.set_tooltip_text(("Show" if "Hide" in b.get_tooltip_text() else "Hide") + " Text")
 
     @staticmethod
     def icon_bind(b, v): return "view-" + ("reveal" if "Show Text" in v else "conceal") + "-symbolic"
@@ -2488,45 +2549,19 @@ class PasswordRow(Adw.EntryRow):
     @staticmethod
     def tooltip_bind(b, v): return v and "Show Text" in v
 
-class URIRow(Adw.PreferencesRow):
-    text = GObject.Property(type=str)
-    text_widget = GObject.Property(type=Gtk.Widget)
-    placeholder = GObject.Property(type=Gtk.Label)
-    button = GObject.Property(type=Gtk.Button)
+class URIRow(EntryRow):
     multiple = GObject.Property(type=bool, default=True)
-    def __init__(self, placeholder="", **kwargs):
-        overlay = Gtk.Overlay()
-        if kwargs.get("multiple", True):
-            child = Gtk.ScrolledWindow(propagate_natural_height=True, child=overlay)
-        else:
-            child = overlay
-        super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=True, focusable=False, activatable=True, child=child, **kwargs)
-        self.add_css_class("entry")
+    def __init__(self, multiple=True, placeholder="", **kwargs):
+        super().__init__(hide_button=False, single_line=not multiple, multiple=multiple, **kwargs)
+        self.set_title(placeholder or self.get_title() or "URI" + ("s" if self.multiple else ""))
         self.add_css_class("uri")
-        if self.multiple:
-            self.add_css_class("multiple")
-            self.text_widget = Gtk.TextView(vscroll_policy=Gtk.ScrollablePolicy.NATURAL, wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
-        else:
-            self.text_widget = Gtk.Text()
-        self.text_widget.set_css_classes([])
-        self.placeholder = Gtk.Label(can_target=False, can_focus=False, css_name="placeholder", label=placeholder or self.get_title() or "URI" + ("s" if self.multiple else ""), valign=Gtk.Align.START, halign=Gtk.Align.START)
-        self.button = Button(focusable=False, can_focus=False, valign=Gtk.Align.START, halign=Gtk.Align.END, icon_name="folder-open", css_classes=["flat"], tooltip_text="Open File" + ("s" if self.multiple else ""), callback=self.__class__.show_prompt)
-        self.text_widget.connect("notify::has-focus", self.__class__.text_changed)
-        self.bind_property("text", self.text_widget.get_buffer(), "text", SYNC_BIND)
-        self.connect("notify::text", self.__class__.text_changed)
-        overlay.add_overlay(self.placeholder)
-        overlay.add_overlay(self.button)
-        overlay.set_child(self.text_widget)
-
-    def get_text(self): return self.get_property("text")
-    def set_text(self, t=""): return self.set_property("text", t)
-    def do_activate(self): self.text_widget.grab_focus()
+        if self.multiple: self.add_css_class("multiple")
+        self.button.set_properties(icon_name="folder-open-symbolic", tooltip_text="Open File" + ("s" if self.multiple else ""))
 
     @staticmethod
-    def show_prompt(b):
+    def do_button(b):
         self = b.get_ancestor(URIRow)
         if not self: return
-        self.text_widget.grab_focus()
         if self.multiple: Gtk.FileDialog().open_multiple(Window.current, None, self.__class__.do_open, self)
         else: Gtk.FileDialog().open(Window.current, None, self.__class__.do_open, self)
 
@@ -2544,14 +2579,6 @@ class URIRow(Adw.PreferencesRow):
         else:
             try: self.set_text(d.open_finish(r).get_uri())
             except: self.set_text("")
-
-    @staticmethod
-    def text_changed(self, b):
-        self = self.get_ancestor(URIRow)
-        if not self: return
-        (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
-        (self.add_css_class if self.text_widget.get_property("has-focus") else self.remove_css_class)("focused")
-        self.button.set_visible(not self.get_text() or not self.text_widget.get_property("has-focus"))
 
 class Toggle(GObject.Object):
     child = GObject.Property(type=Gtk.Widget)
@@ -2737,7 +2764,7 @@ class InlineViewSwitcher(ToggleGroup):
             pages = [i for i in self.stack.get_pages()]
             self.stack.set_visible_child(pages[int(group.active)].get_child())
 
-class ToggleGroupRow(Adw.ActionRow):
+class ToggleGroupRow(ActionRow):
     togglegroup = GObject.Property(type=ToggleGroup)
     active = GObject.Property(type=str)
     def __init__(self, toggles=None, **kwargs):
@@ -2747,7 +2774,7 @@ class ToggleGroupRow(Adw.ActionRow):
         self.bind_property("active", self.togglegroup, "active-name", SYNC_BIND)
         self.add_suffix(self.togglegroup)
 
-class ScaleRow(Adw.ActionRow):
+class ScaleRow(ActionRow):
     value = GObject.Property(type=float)
     def __init__(self, minimum=0, maximum=100, step=1, **kwargs):
         super().__init__(overflow=Gtk.Overflow.HIDDEN, **kwargs)
@@ -2757,7 +2784,7 @@ class ScaleRow(Adw.ActionRow):
         self.add_suffix(scale)
         self.bind_property("value", scale.get_adjustment(), "value", SYNC_BIND)
 
-class ColorRow(Adw.ActionRow):
+class ColorRow(ActionRow):
     button = GObject.Property(type=Gtk.ColorDialogButton)
     rgba = GObject.Property(type=Gdk.RGBA)
     with_alpha = GObject.Property(type=bool, default=True)
@@ -2774,7 +2801,7 @@ class ColorRow(Adw.ActionRow):
         self.bind_property("rgba", self.button, "rgba", SYNC_BIND)
         self.add_suffix(self.button)
 
-class FontRow(Adw.ActionRow):
+class FontRow(ActionRow):
     font_desc = GObject.Property(type=Pango.FontDescription)
     def __init__(self, title="", subtitle="", label="", font_desc="", button_kwargs=None, dialog_kwargs=None, **kwargs):
         if not dialog_kwargs:
@@ -5367,17 +5394,6 @@ tag remove:hover { background: color-mix(in srgb, var(--window-fg-color) 10%, tr
 tag:focus,
 tag remove:focus { outline-color: color-mix(in srgb, var(--accent-color) 50%, transparent); outline-width: 2px; outline-offset: -2px; }
 
-row.uri { padding: 0px; min-height: 54px; }
-row.uri text { margin: 22px 14px 0px 14px; }
-row.uri textview { margin: 28px 14px 0px 14px; }
-row.uri placeholder { transition: all 0.2s; margin: 20px 0px 0px 14px; opacity: var(--dim-opacity); }
-row.uri.has-text placeholder,
-row.uri.focused placeholder { margin-top: 12px; font-size: 12px;  }
-row.uri button { margin: 12px 12px 0px 0px; background: none; }
-row.uri.multiple scrolledwindow scrollbar { padding: 0px; }
-row.uri:not(.focused) text,
-row.uri:not(.focused) textview { margin-right: 54px; }
-
 row.text { padding: 0px; min-height: 54px; }
 row.text textview { padding: 14px; font-size: 16px; }
 row.text placeholder { transition: all 0.2s; opacity: var(--dim-opacity); }
@@ -5424,6 +5440,19 @@ row.color colorbutton > button { padding: 0px; min-width: 0px; min-height: 0px; 
 row.color colorbutton > button > colorswatch { border-radius: 100%; min-height: 38px; }
 row.color button.color { border-radius: 100%; }
 
+row.entry { padding: 0px; min-height: 54px; }
+row.entry overlay > text { margin: 22px 14px 0px 14px; }
+row.entry overlay > textview { margin: 28px 14px 0px 14px; }
+row.entry overlay > placeholder { transition: all 0.2s; margin: 20px 0px 0px 12px; opacity: var(--dim-opacity); }
+
+row.entry.has-text overlay > placeholder,
+row.entry.focused overlay > placeholder { margin: 12px 0px 0px 14px; font-size: 12px;  }
+
+row.entry overlay button { margin: 12px 12px 0px 0px; background: none; }
+row.entry scrolledwindow scrollbar { padding: 0px; }
+row.entry:not(.focused) overlay > text,
+row.entry:not(.focused) overlay > textview { margin-right: 54px; }
+
 button.timed > widget { margin: 8px; }
 .log textview { margin: 6px; }
 
@@ -5447,7 +5476,7 @@ status-page image.icon { padding-bottom: 10px; -gtk-icon-size: 128px; color: col
 status-page .description { padding-top: 14px; }
 
 media spinner,
-image.spinner { padding: 160px 0px; }
+image.spinner { padding: 160px 160px; }
 
 @keyframes spin {
   to {
