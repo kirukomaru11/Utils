@@ -615,11 +615,66 @@ class StatusPage(Gtk.Box):
             it.bind_property("label", it, "visible", DEFAULT_BIND, bool_bind)
             self.append(it)
 
-class Spinner(Gtk.Spinner):
+    def set_title(self, t): setattr(self, "title", t)
+    def get_title(self): return getattr(self, "title")
+    def set_description(self, t): setattr(self, "description", t)
+    def get_description(self): return getattr(self, "description")
+    def set_icon_name(self, t): setattr(self, "icon_name", t)
+    def get_icon_name(self): return getattr(self, "icon_name")
+
+class Spinner(Gtk.Image):
+    icon = "process-working-symbolic"
     def __init__(self, **kwargs):
-        kwargs.setdefault("spinning", True)
-        kwargs.setdefault("valign", Gtk.Align.CENTER)
+        super().__init__(**kwargs)
+        self.set_from_icon_name(self.__class__.icon)
+        self.add_css_class("spinner")
+
+    @staticmethod
+    def is_bind(b, v): return v == Spinner.paintable
+
+    @classproperty
+    def paintable(cls):
+        if hasattr(cls, "_paintable"): return cls._paintable
+        i = Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).lookup_icon(cls.icon, None, -1, 1, Gtk.TextDirection.NONE, Gtk.IconLookupFlags.FORCE_SYMBOLIC)
+        if i and i.get_file():
+            cls._paintable = Gtk.IconPaintable.new_for_file(i.get_file(), 1, 1)
+        return cls._paintable
+
+class ListBinding:
+    def __new__(cls, source, source_prop, target, target_prop, item="", convert=None):
+        if item:
+            def bind(b, v):
+                if convert != None:
+                    v = convert(b, v)
+                list = b.get_property("target").get_property(b.get_property("target-property"))
+                if v and not item in list: list.append(item)
+                elif not v and item in list: list.remove(item)
+                return list
+        else:
+            def bind(b, v):
+                if convert != None:
+                    v = convert(b, v)
+                list = b.get_property("target").get_property(b.get_property("target-property"))
+                if isinstance(v, str):
+                    last = getattr(b, "last_added", None)
+                    if last != None: list.remove(last)
+                    b.last_added = v
+                    if not b.last_added in list: list.append(b.last_added)
+                    elif b.last_added in list: list.remove(b.last_added)
+                else:
+                    if v and not source_prop in list: list.append(source_prop)
+                    elif not v and source_prop in list: list.remove(source_prop)
+                return list
+        return source.bind_property(source_prop, target, target_prop, DEFAULT_BIND, bind)
+
+class Title(Gtk.Label):
+    def __init__(self, **kwargs):
+        kwargs.setdefault("justify", Gtk.Justification.CENTER)
+        kwargs.setdefault("wrap", True)
+        kwargs.setdefault("wrap_mode", Pango.WrapMode.WORD_CHAR)
         kwargs.setdefault("halign", Gtk.Align.CENTER)
+        kwargs.setdefault("css_classes", ["heading"])
+        kwargs.setdefault("hexpand", True)
         super().__init__(**kwargs)
 
 class Window(Adw.ApplicationWindow):
@@ -2825,7 +2880,7 @@ class Picture(Gtk.Widget, Gtk.Scrollable):
     def image_displayed_width(self): return (self.paintable.get_intrinsic_width() * round(self.zoom, 6)) - 20
 
     def zoom_level_best_fit(self):
-        if not self.paintable or isinstance(self.paintable, Adw.SpinnerPaintable): return 1
+        if not self.paintable or isinstance(self.paintable, Gtk.SymbolicPaintable): return 1
         image_width, image_height = self.paintable.get_intrinsic_width(), self.paintable.get_intrinsic_height()
         if image_width == 0 or image_height == 0 or not self.get_mapped() or self.get_width() == 0 or self.get_height() == 0: return 1
         texture_aspect_ratio = image_width / image_height
@@ -3501,21 +3556,66 @@ class MediaControls(Gtk.Box):
     def duration_bind(b, v): return v > 0
 
 class Media(Gtk.Overlay):
+    avatar = GObject.Property(type=Adw.Avatar)
     picture = GObject.Property(type=Gtk.Widget)
     controls = GObject.Property(type=MediaControls)
     scrolled_window = GObject.Property(type=Gtk.ScrolledWindow)
     media_stream = GObject.Property(type=Gdk.Paintable)
 
-    def __init__(self, zoom=False, **kwargs):
-        super().__init__(child=Gtk.GraphicsOffload(), css_name=self.__class__.__name__.lower(), **kwargs)
-        if zoom:
+    def __init__(self, zoom=False, avatar=False, controls=True, **kwargs):
+        if "paintable" in kwargs:
+            kwargs["media_stream"] = kwargs["paintable"]
+            del kwargs["paintable"]
+        kwargs.setdefault("css_name", self.__class__.__name__.lower())
+        super().__init__(child=Gtk.GraphicsOffload(), **kwargs)
+        self.should_controls = controls
+        if avatar:
+            self.avatar = Adw.Avatar()
+            self.avatar.old_css = self.avatar.get_css_classes()
+            self.avatar.text = ""
+            self.avatar.connect("notify::text", self.__class__.avatar_text_changed)
+            self.avatar.connect("notify::css-classes", self.__class__.avatar_css_changed)
+        elif zoom:
             self.picture = Picture()
             self.scrolled_window = Gtk.ScrolledWindow(child=self.picture)
         else:
             self.picture = Gtk.Picture()
-        self.connect("notify::media-stream", self.__class__.media_changed)
-        self.__class__.media_changed(self)
+        self.connect("notify::media-stream", self.__class__.update_child)
+        self.update_child()
+        if self.avatar: self.avatar.remove_css_class("spinner")
         Window.controller_init(self)
+
+    @staticmethod
+    def avatar_text_changed(avatar, p):
+        if getattr(avatar, "changing", False): return
+        avatar.changing = True
+        if not "spinner" in avatar.get_css_classes():
+            avatar.text = avatar.get_property("text")
+        avatar.changing = False
+
+    @staticmethod
+    def avatar_css_changed(avatar, p):
+        if "spinner" in avatar.get_css_classes():
+            if not "spinner" in avatar.old_css:
+                avatar.icon_name = avatar.get_property("icon-name")
+                avatar.text = avatar.get_property("text")
+            avatar.changing = True
+            avatar.set_property("custom-image", None)
+            avatar.set_property("text", "")
+            avatar.set_property("icon-name", Spinner.icon)
+            avatar.changing = False
+        else:
+            avatar.changing = True
+            avatar.set_property("icon-name", "")
+            avatar.set_property("text", avatar.text)
+            avatar.set_property("custom-image", avatar.get_ancestor(Media).media_stream)
+            avatar.changing = False
+        avatar.old_css = avatar.get_css_classes()
+
+    def get_media_stream(self): return self.media_stream
+    def set_media_stream(self, v): setattr(self, "media_stream", v)
+    def get_paintable(self): return self.media_stream
+    def set_paintable(self, v): setattr(self, "media_stream", v)
 
     @staticmethod
     def on_scroll(e, x, y):
@@ -3532,6 +3632,7 @@ class Media(Gtk.Overlay):
     def grab_focus(self):
         if self.controls: Task.invoke(self.controls.grab_focus)
         elif self.picture: Task.invoke(self.picture.grab_focus)
+        elif self.avatar: Task.invoke(self.avatar.grab_focus)
 
     @staticmethod
     def set_tooltip(l, p=None):
@@ -3544,37 +3645,36 @@ class Media(Gtk.Overlay):
             s.append(f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}")
         Task.invoke(l.set_tooltip_text, " / ".join(s))
 
-    def update_child(self):
+    def update_child(self, *_):
+        if self.avatar: self.avatar.remove_css_class("spinner")
         off = self.get_child()
         if not off: return
-        off.set_child(None)
         if not self.media_stream:
-            if self.scrolled_window: off.set_child(Adw.Spinner())
-            else:
-                self.picture.set_paintable(Adw.SpinnerPaintable.new(self))
-                off.set_child(self.picture)
+            if self.avatar:
+                self.avatar.add_css_class("spinner")
+                off.set_child(self.avatar)
+            else: off.set_child(Spinner())
             return
-        child = self.scrolled_window if self.scrolled_window else self.picture
-        if self.media_stream.find_property("duration") and self.media_stream.get_property("duration") > 1 and not self.controls:
+        off.set_child(None)
+        child = self.avatar if self.avatar else self.scrolled_window if self.scrolled_window else self.picture
+        if self.should_controls and self.media_stream.find_property("duration") and self.media_stream.get_property("duration") > 1 and not self.controls:
             self.controls = MediaControls(hexpand=True)
-        if self.controls:
+        if self.should_controls and self.controls:
             self.controls.unparent()
             if self.controls.media_stream: self.controls.media_stream.pause()
             self.controls.media_stream = self.media_stream
         if (isinstance(self.media_stream, MediaStream) and self.media_stream.paintable) or self.media_stream and not isinstance(self.media_stream, MediaStream):
-            self.picture.set_property("paintable", self.media_stream)
-            if self.controls:
+            if self.avatar: self.avatar.set_property("custom-image", self.media_stream)
+            elif self.picture: self.picture.set_property("paintable", self.media_stream)
+            if self.should_controls and self.controls:
                 self.controls.set_properties(valign=Gtk.Align.END, vexpand=True)
                 self.controls.add_css_class("dark-blur-background")
                 self.add_overlay(self.controls)
             off.set_child(child)
-        elif self.controls:
+        elif self.should_controls and self.controls:
             self.controls.set_properties(valign=Gtk.Align.CENTER, vexpand=False)
             self.controls.remove_css_class("dark-blur-background")
             off.set_child(self.controls)
-
-    @staticmethod
-    def media_changed(a, p=None): a.update_child()
 
 class NavigationButton(Gtk.Button):
     popover_menu = GObject.Property(type=Gtk.PopoverMenu)
@@ -5324,6 +5424,25 @@ toggle-group { border-spacing: 2px; }
 toggle-group:not(.icons) > toggle > box { border-spacing: 6px; }
 toggle-group:not(.icons) > toggle { padding: 0px 10px; }
 
-status-page image.icon { padding-bottom: 36px; -gtk-icon-size: 128px; color: color-mix(in srgb, currentColor 55%, transparent); }
-spinner { min-height: 70px; min-width: 70px; }
+status-page image.icon { padding-bottom: 10px; -gtk-icon-size: 128px; color: color-mix(in srgb, currentColor 55%, transparent); }
+status-page .description { padding-top: 14px; }
+
+media spinner,
+image.spinner { padding: 160px 0px; }
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spin-icon {
+  to {
+    -gtk-icon-transform: rotate(360deg);
+  }
+}
+
+.spinner,
+.spinner image { -gtk-icon-size: 70px; transform-origin: center; animation: spin-icon 1s linear infinite; }
+.spinner image { transform: scale(0.7); }
 """.strip()
