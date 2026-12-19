@@ -13,7 +13,7 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import WrapBox, PreferencesRow, ActionRow, ApplicationWindow, PreferencesGroup as RowsGroup, AlertDialog, Application, Dialog, ClampLayout, Avatar, ToastOverlay, Toast as ToastObject, AboutDialog, ShortcutsDialog, ShortcutsSection, ShortcutsItem, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, ViewStack, ViewSwitcherSidebar, StyleManager, ColorScheme, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, ExpanderRow, Layout, LayoutSlot, MultiLayoutView, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
+from gi.repository.Adw import WrapBox, PreferencesRow, ActionRow, ApplicationWindow, AlertDialog, Application, Dialog, ClampLayout, Avatar, ToastOverlay, Toast as ToastObject, AboutDialog, ShortcutsDialog, ShortcutsSection, ShortcutsItem, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, ViewStack, ViewSwitcherSidebar, StyleManager, ColorScheme, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -385,6 +385,8 @@ class List(Gio.ListStore):
     static = GObject.Property(type=bool, default=False)
 
     def __init__(self, t, unique="", list=False, static=False):
+        if t == str:
+            t = Gtk.StringObject
         self._dict = {}
         super().__init__(item_class=t, item_type=t, unique=unique, static=static)
         if list != False:
@@ -488,10 +490,92 @@ class List(Gio.ListStore):
         self.splice(0, len(self), l)
         if self.static: self.do_dict()
 
+class Layout(GObject.Object):
+    content = GObject.Property(type=Gtk.Widget)
+    name = GObject.Property(type=str)
+
+    def get_name(self): return self.name
+    def set_name(self, v): return setattr(self, "name", v)
+    def get_content(self): return self.content
+    def set_content(self, v): return setattr(self, "content", v)
+
+class LayoutSlot(Bin):
+    id = GObject.Property(type=str)
+    def __init__(self, id="", **kwargs):
+        super().__init__(id=id, **kwargs)
+        for i in ("root", "parent"): self.connect(f"notify::{i}", self.__class__.parent_changed)
+
+    @classmethod
+    def new(cls, id): return cls(id)
+
+    def get_slot_id(self): return self.id
+
+    @staticmethod
+    def parent_changed(self, *_):
+        layout_view = self.get_ancestor(MultiLayoutView)
+        if not layout_view: return self.set_child(None)
+        if not self in layout_view.slots: layout_view.slots.append(self)
+        layout_view.sync_slots()
+
+class MultiLayoutView(Bin):
+    @GObject.Property(type=Layout)
+    def layout(self): return getattr(self, "_layout", None)
+
+    @layout.setter
+    def layout(self, value):
+        self._layout = value
+        while self.get_first_child(): self.get_first_child().unparent()
+        if self.layout: self.layout.content.set_parent(self)
+        self.sync_slots()
+
+    layout_name = GObject.Property(type=str)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.layouts = []
+        self.children = {}
+        self.slots = []
+        self.bind_property("layout", self, "layout-name", SYNC_BIND, self.__class__.layout_from, self.__class__.layout_to)
+        self.sync_slots()
+
+    def sync_slots(self):
+        for i in self.slots:
+            if not self.layout or not i.is_ancestor(self.layout.content):
+                i.set_child(None)
+                continue
+            child = self.children.get(i.id, None)
+            if i.child != child:
+                if child: child.unparent()
+                i.set_child(child)
+
+    @staticmethod
+    def layout_from(b, v): return v.name if v else ""
+
+    @staticmethod
+    def layout_to(b, v): return next((i for i in b.get_property("source").layouts if i.name == v), None)
+
+    @classmethod
+    def new(cls, **kwargs): return cls(**kwargs)
+
+    def add_layout(self, layout):
+        self.layouts.append(layout)
+        if not self.layout:
+            self.layout = layout
+    def remove_layout(self, layout): self.layouts.remove_layout(layout)
+    def get_child(self, id): return self.children.get(id, None)
+    def set_child(self, id, widget):
+        self.children[id] = widget
+    def get_layout(self): return self.layout
+    def set_layout(self, value):
+        self.layout = value
+    def set_layout_name(self, value): setattr(self, "layout_name", value)
+    def get_layout_by_name(self, name): return next((i for i in self.layouts if i.name == name), None)
+    def get_layout_name(self): return self.layout_name
+
 class ToolbarViewBox(Gtk.Box):
     def do_snapshot(self, *args):
         toolbar = self.get_ancestor(ToolbarView)
-        if toolbar: Task.invoke(toolbar.sync_bars)
+        if toolbar and toolbar.get_mapped(): Task.invoke(toolbar.sync_bars)
         return Gtk.Widget.do_snapshot(self, *args)
 
 class ToolbarView(Gtk.Overlay):
@@ -502,7 +586,7 @@ class ToolbarView(Gtk.Overlay):
     def content(self, value):
         if self.get_child(): self.get_child().set_properties(margin_top=0, margin_bottom=0)
         self.set_child(value)
-        self.sync_bars()
+        if self.get_mapped(): self.sync_bars()
 
     top_bar = GObject.Property(type=Gtk.Box)
     bottom_bar = GObject.Property(type=Gtk.Box)
@@ -512,6 +596,7 @@ class ToolbarView(Gtk.Overlay):
     extend_content_to_bottom_edge = GObject.Property(type=bool, default=False)
 
     def __init__(self, content=None, **kwargs):
+        kwargs.setdefault("overflow", Gtk.Overflow.HIDDEN)
         super().__init__(css_name="toolbarview", **kwargs)
         for i in ("top", "bottom"):
             box = ToolbarViewBox(orientation=Gtk.Orientation.VERTICAL)
@@ -526,8 +611,8 @@ class ToolbarView(Gtk.Overlay):
         self.content = content
 
     def do_snapshot(self, *args):
-        Task.invoke(self.sync_bars)
-        return Gtk.Overlay.do_snapshot(self, *args)
+        Gtk.Widget.do_snapshot(self, *args)
+        if self.get_mapped(): Task.invoke(self.sync_bars)
 
     def sync_bars(self, *_):
         if not self.content: return
@@ -702,10 +787,80 @@ class Dialog(Dialog):
             if hasattr(i, "get_child") and isinstance(i.get_child(), Dialog): l.add(i.get_child())
         return list(l)
 
-class Window(ApplicationWindow):
+class ApplicationWindow(ApplicationWindow):
     @classproperty
     def current(cls, *_): return next((i for i in Gtk.Window.list_toplevels() if isinstance(i, cls)), None)
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("application", App.default)
+        super().__init__(**kwargs)
+        if self.get_application():
+            app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
+            app = app.lower().strip("-")
+            self.add_css_class(app + "-window")
+        self.add_css_class(self.__class__.__name__.lower())
+        self.__class__.controller_init(self)
+
+    def controller_init(self, widget=None):
+        widget = widget or self
+        if hasattr(self.__class__, "on_click"):
+            for e in (Gtk.GestureClick(button=0), Gtk.GestureLongPress(button=0)):
+                e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+                e.connect("pressed", self.__class__.on_click, "pressed")
+                if isinstance(e, Gtk.GestureClick): e.connect("released", self.__class__.on_click, "released")
+                widget.add_controller(e)
+        if hasattr(self.__class__, "on_scroll"):
+            e = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL | Gtk.EventControllerScrollFlags.DISCRETE)
+            e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            e.connect("scroll", self.__class__.on_scroll)
+            widget.add_controller(e)
+        s = ("drag-update", "drag-begin", "drag-end")
+        if any((hasattr(self.__class__, "on_gesture_drag_" + i.replace("-", "_")) for i in s)):
+            e = Gtk.GestureDrag(button=0)
+            for i in s:
+                n = "on_gesture_drag_" + i.replace("-", "_")
+                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
+            widget.add_controller(e)
+        s = ("prepare", "drag-begin", "drag-end")
+        if any((hasattr(self.__class__, "on_drag_source_" + i.replace("-", "_")) for i in s)):
+            e = Gtk.DragSource(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+            e.set_actions(self.__class__.drag_actions if hasattr(self.__class__, "drag_actions") else Gdk.DragAction.COPY)
+            for i in s:
+                n = "on_drag_source_" + i.replace("-", "_")
+                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
+            widget.add_controller(e)
+        s = ("drop", "enter", "leave", "motion")
+        if any((hasattr(self.__class__, "on_drop_target_" + i) for i in s)):
+            e = Gtk.DropTarget(preload=True)
+            e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+            e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            e.set_actions(self.__class__.drop_actions if hasattr(self.__class__, "drop_actions") else Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+            if hasattr(self.__class__, "drop_target_gtypes"): e.set_gtypes(self.__class__.drop_target_gtypes)
+            for i in s:
+                n = "on_drop_target_" + i
+                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
+            widget.add_controller(e)
+
+        s = ("enter", "leave", "motion")
+        if any((hasattr(self.__class__, "on_event_" + i) for i in s)):
+            e = Gtk.EventControllerMotion()
+            if isinstance(self, Gtk.Root):
+                e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+                e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            for i in s:
+                n = "on_event_" + i
+                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
+            widget.add_controller(e)
+        if hasattr(self.__class__, "on_key_released") or hasattr(self.__class__, "on_key_pressed"):
+            e = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            if hasattr(self.__class__, "on_key_released"): e.connect("key-released", self.__class__.on_key_released)
+            if hasattr(self.__class__, "on_key_pressed"): e.connect("key-pressed", self.__class__.on_key_pressed)
+            widget.add_controller(e)
+        if hasattr(self.__class__, "on_map"): self.connect("map", self.__class__.on_map)
+
+class Window(ApplicationWindow):
     def __init__(self, **kwargs):
         if "title" in kwargs:
             title = kwargs["title"]
@@ -714,9 +869,6 @@ class Window(ApplicationWindow):
         toast_overlay = ToastOverlay()
         super().__init__(css_name=kwargs["css_name"] if "css_name" in kwargs else "window", application=App.default, content=toast_overlay, title=title, height_request=1, width_request=1, default_width=100, default_height=100)
         if "content" in kwargs: self.set_content(kwargs["content"])
-        self.add_css_class(self.get_title().lower().replace(" ", "-") + "-window")
-        self.add_css_class(self.__class__.__name__.lower())
-        self.__class__.controller_init(self)
 
     def add_actions(self, *actions):
         for i in actions:
@@ -816,65 +968,6 @@ class Window(ApplicationWindow):
         if v == Gdk.KEY_space: self.on_click(self, x, y, signal, 1, mask)
         if Gdk.ModifierType.SHIFT_MASK in mask and v == Gdk.KEY_Return: self.on_click(self, x, y, signal, 2, mask)
 
-    def controller_init(self, widget=None):
-        widget = widget or self
-        if hasattr(self.__class__, "on_click"):
-            for e in (Gtk.GestureClick(button=0), Gtk.GestureLongPress(button=0)):
-                e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-                e.set_propagation_limit(Gtk.PropagationLimit.NONE)
-                e.connect("pressed", self.__class__.on_click, "pressed")
-                if isinstance(e, Gtk.GestureClick): e.connect("released", self.__class__.on_click, "released")
-                widget.add_controller(e)
-        if hasattr(self.__class__, "on_scroll"):
-            e = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL | Gtk.EventControllerScrollFlags.DISCRETE)
-            e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            e.connect("scroll", self.__class__.on_scroll)
-            widget.add_controller(e)
-        s = ("drag-update", "drag-begin", "drag-end")
-        if any((hasattr(self.__class__, "on_gesture_drag_" + i.replace("-", "_")) for i in s)):
-            e = Gtk.GestureDrag(button=0)
-            for i in s:
-                n = "on_gesture_drag_" + i.replace("-", "_")
-                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
-            widget.add_controller(e)
-        s = ("prepare", "drag-begin", "drag-end")
-        if any((hasattr(self.__class__, "on_drag_source_" + i.replace("-", "_")) for i in s)):
-            e = Gtk.DragSource(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-            e.set_propagation_limit(Gtk.PropagationLimit.NONE)
-            e.set_actions(self.__class__.drag_actions if hasattr(self.__class__, "drag_actions") else Gdk.DragAction.COPY)
-            for i in s:
-                n = "on_drag_source_" + i.replace("-", "_")
-                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
-            widget.add_controller(e)
-        s = ("drop", "enter", "leave", "motion")
-        if any((hasattr(self.__class__, "on_drop_target_" + i) for i in s)):
-            e = Gtk.DropTarget(preload=True)
-            e.set_propagation_limit(Gtk.PropagationLimit.NONE)
-            e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            e.set_actions(self.__class__.drop_actions if hasattr(self.__class__, "drop_actions") else Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-            if hasattr(self.__class__, "drop_target_gtypes"): e.set_gtypes(self.__class__.drop_target_gtypes)
-            for i in s:
-                n = "on_drop_target_" + i
-                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
-            widget.add_controller(e)
-
-        s = ("enter", "leave", "motion")
-        if any((hasattr(self.__class__, "on_event_" + i) for i in s)):
-            e = Gtk.EventControllerMotion()
-            if isinstance(self, Gtk.Root):
-                e.set_propagation_limit(Gtk.PropagationLimit.NONE)
-                e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            for i in s:
-                n = "on_event_" + i
-                if hasattr(self.__class__, n): e.connect(i, getattr(self.__class__, n))
-            widget.add_controller(e)
-        if hasattr(self.__class__, "on_key_released") or hasattr(self.__class__, "on_key_pressed"):
-            e = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-            if hasattr(self.__class__, "on_key_released"): e.connect("key-released", self.__class__.on_key_released)
-            if hasattr(self.__class__, "on_key_pressed"): e.connect("key-pressed", self.__class__.on_key_pressed)
-            widget.add_controller(e)
-        if hasattr(self.__class__, "on_map"): self.connect("map", self.__class__.on_map)
-
 class DataTabView(Bin):
     menu_model = GObject.Property(type=Gio.MenuModel)
     shortcuts = GObject.Property(type=TabViewShortcuts, default=TabViewShortcuts.NONE)
@@ -938,7 +1031,7 @@ class DataTabView(Bin):
             try:
                 v = self.get_root().id
             except Exception as e:
-                print(e)
+                print("Tab:", "Restore", e)
                 v = 1
             conds.append(v)
         if issubclass(tab, DataTabViewTab) or issubclass(tab, DataWindowTabViewTab):
@@ -946,7 +1039,7 @@ class DataTabView(Bin):
             try:
                 v = int(self.get_name())
             except Exception as e:
-                print(e)
+                print("Tab:", "Restore", e)
                 v = 1
             conds.append(v)
         c = (" AND ".join(c) + " ORDER BY ID ASC").strip()
@@ -961,7 +1054,7 @@ class DataTabView(Bin):
                 try:
                     v = self.get_root().id
                 except Exception as e:
-                    print(e)
+                    print("Tab:", "Sync IDs", e)
                     v = 1
                 if i.window != v:
                     i.window = -v
@@ -969,7 +1062,7 @@ class DataTabView(Bin):
                 try:
                     v = int(self.get_name())
                 except Exception as e:
-                    print(e)
+                    print("Tab:", "Sync IDs", e)
                     v = 1
                 if i.tab_view != v:
                     i.tab_view = -v
@@ -1006,14 +1099,14 @@ class DataTabView(Bin):
             try:
                 v = self.get_root().id
             except Exception as e:
-                print(e)
+                print("Tab:", "Page Attached", e)
                 v = 1
             page.window = v
         if (isinstance(page, DataTabViewTab) or isinstance(page, DataWindowTabViewTab)) and page.tab_view == 0:
             try:
                 v = int(self.get_name())
             except Exception as e:
-                print(e)
+                print("Tab:", "Page Attached", e)
                 v = 1
             page.tab_view = v
         page.changing = False
@@ -1596,7 +1689,7 @@ class PopupDialog(GObject.Object):
                 self.dialog.get_parent().close()
                 self.dialog.unparent()
                 self.dialog.close()
-            self.dialog.present(a if a and a != self.window else next((i for i in Gtk.Window.list_toplevels() if not i == self.window and isinstance(i, ApplicationWindow)), None))
+            self.dialog.present(a if a and a != self.window else next((i for i in Gtk.Window.list_toplevels() if not i == self.window and isinstance(i, ApplicationWindow) and not isinstance(i, Log)), None))
         self.doing = False
 
     def popout(self):
@@ -2115,6 +2208,58 @@ class Masonry(Gtk.ScrolledWindow):
                     return True
         return Gtk.ScrolledWindow.do_focus(self, d)
 
+class RowsGroup(Gtk.Box):
+    header_suffix = GObject.Property(type=Gtk.Widget)
+
+    title = GObject.Property(type=str)
+    description = GObject.Property(type=str)
+
+    @GObject.Property(type=bool, default=False)
+    def separate_rows(self): return getattr(self, "_separate_rows", False)
+
+    @separate_rows.setter
+    def separate_rows(self, value):
+        setattr(self, "_separate_rows", value)
+        if self.separate_rows: self.listbox.set_css_classes(["boxed-list-separate"])
+        else: self.listbox.set_css_classes(["boxed-list"])
+
+    def __init__(self, separate_rows=False, header_suffix=None, **kwargs):
+        super().__init__(css_name="preferencesgroup", hexpand=True, orientation=Gtk.Orientation.VERTICAL, **kwargs)
+        for i in ("title", "description", "header-suffix"): self.connect(f"notify::{i}", self.__class__.sync_header)
+        self.header = Gtk.CenterBox(css_classes=["header"], hexpand=True, valign=Gtk.Align.CENTER)
+        box = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.START, css_classes=["labels"], orientation=Gtk.Orientation.VERTICAL)
+        title = Gtk.Label(css_classes=["heading", "h4"], ellipsize=Pango.EllipsizeMode.END)
+        self.bind_property("title", title, "label", DEFAULT_BIND)
+        self.bind_property("title", title, "visible", DEFAULT_BIND, bool_bind)
+        box.append(title)
+        description = Gtk.Label(css_classes=["body", "dimmed"], wrap=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.bind_property("description", description, "label", DEFAULT_BIND)
+        self.bind_property("description", description, "visible", DEFAULT_BIND, bool_bind)
+        box.append(description)
+        self.header.set_start_widget(box)
+        self.append(self.header)
+        self.listbox = Gtk.ListBox(hexpand=True, selection_mode=Gtk.SelectionMode.NONE)
+        self.add = self.listbox.append
+        self.remove = self.listbox.remove
+        self.bind_model = self.listbox.bind_model
+        self.get_row = self.listbox.get_row_at_index
+        self.append(self.listbox)
+        self.separate_rows = separate_rows
+        self.bind_property("header-suffix", self.header, "end-widget", DEFAULT_BIND)
+        self.header_suffix = header_suffix
+
+    @staticmethod
+    def sync_header(self, *_): self.header.set_visible(bool(self.title or self.description or self.header_suffix))
+
+    def get_description(self): return self.description
+    def get_header_suffix(self): return self.header_suffix
+    def get_separate_rows(self): return self.separate_rows
+    def get_title(self): return self.title
+    def set_description(self, v): setattr(self, "description", v)
+    def set_header_suffix(self, v): setattr(self, "header_suffix", v)
+    def set_separate_rows(self, v): setattr(self, "separate_rows", v)
+    def set_title(self, v): setattr(self, "title", v)
+
 class GroupsPage(Gtk.ScrolledWindow):
     def __init__(self): super().__init__(child=Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["groups"]))
 
@@ -2188,6 +2333,52 @@ class EntryPrompt(Prompt):
     def activate(e):
         e.get_ancestor(Dialog).emit("response", "confirm")
         e.get_ancestor(Dialog).close()
+
+class ExpanderRow(PreferencesRow):
+    subtitle = GObject.Property(type=str)
+
+    @GObject.Property(type=bool, default=False)
+    def enable_expansion(self): return getattr(self, "_enable_expansion", False)
+
+    @enable_expansion.setter
+    def enable_expansion(self, value):
+        self._enable_expansion = value
+        if self.enable_expansion: self.set_state_flags(Gtk.StateFlags.CHECKED, False)
+        else: self.unset_state_flags(Gtk.StateFlags.CHECKED)
+
+    expanded = GObject.Property(type=bool, default=False)
+
+    def __init__(self, **kwargs):
+        child = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        super().__init__(selectable=False, focusable=False, activatable=False, child=child, **kwargs)
+        listbox = Gtk.ListBox(hexpand=True, selection_mode=Gtk.SelectionMode.NONE)
+        a = ActionRow(selectable=False, activatable=True)
+        a.add_css_class("header")
+        a.connect("activated", self.__class__.activated)
+        i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="adw-expander-arrow-symbolic")
+        s = a.get_template_child(ActionRow, "suffixes")
+        s.set_visible(True)
+        s.append(i)
+        self.bind_property("title", a, "title", DEFAULT_BIND)
+        self.bind_property("subtitle", a, "subtitle", DEFAULT_BIND)
+        listbox.append(a)
+        child.append(listbox)
+        self.listbox = Gtk.ListBox(css_classes=["nested"], hexpand=True, selection_mode=Gtk.SelectionMode.NONE)
+        self.add_prefix = a.add_prefix
+        self.add_suffix = a.add_suffix
+        self.add_row = self.listbox.append
+        self.remove = self.listbox.remove
+        r = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP, child=self.listbox)
+        r.bind_property("child-revealed", self, "expanded", DEFAULT_BIND)
+        self.bind_property("enable-expansion", r, "reveal-child", SYNC_BIND)
+        child.append(r)
+        self.add_css_class("expander")
+
+    @staticmethod
+    def activated(r):
+        self = r.get_ancestor(ExpanderRow)
+        if self:
+            self.enable_expansion = not self.enable_expansion
 
 class ButtonRow(PreferencesRow):
     end_icon_name = GObject.Property(type=str)
@@ -2635,10 +2826,13 @@ class EntryRow(PreferencesRow):
         overlay.add_overlay(self.placeholder)
         self.apply_button = Button(focus_on_click=False, icon_name="adw-entry-apply", css_classes=["suggested-action", "circular", "apply-button"], callback=self.__class__.button_apply)
         self.apply_button.connect("notify::has-focus", self.__class__.text_changed)
-        box = Gtk.Box(valign=Gtk.Align.START, halign=Gtk.Align.END)
-        overlay.add_overlay(box)
-        for i in (self.apply_button, self.button): box.append(i)
+        self.box = Gtk.Box(valign=Gtk.Align.START, halign=Gtk.Align.END)
+        overlay.add_overlay(self.box)
+        for i in (self.apply_button, self.button): self.box.append(i)
         Task.invoke(self.__class__.text_changed, self, None)
+
+    def add_suffix(self, w):
+        self.box.prepend(w)
 
     @staticmethod
     def button_apply(b):
@@ -3517,7 +3711,7 @@ class MediaStream(GObject.Object, Gdk.Paintable):
             p, op = info.get_buffer().pts, self._position
             self._position = p
             if p != op: Task.invoke(self.do_update_position)
-        except Exception as e: print(e)
+        except Exception as e: print("MediaStream:", e)
         return Gst.PadProbeReturn.OK
 
     @staticmethod
@@ -3911,9 +4105,9 @@ class CSS(Gtk.CssProvider):
                 self.__class__.remove_backdrop = Regex(r"backdrop-filter:.*;")
         self.css = css
         try: Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self, priority)
-        except Exception as e: print(e)
+        except Exception as e: print("CSS:", e)
         try: Gtk.Settings.get_default().bind_property("gtk-interface-color-scheme", self, "prefers-color-scheme", DEFAULT_BIND)
-        except Exception as e: print(e)
+        except Exception as e: print("CSS:", e)
 
     def dark_bind(b, v): Gtk.InterfaceColorScheme.DARK if v else Gtk.InterfaceColorScheme.LIGHT
 
@@ -3961,7 +4155,7 @@ class App(Application):
         if FLATPAK_ID: Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(Path(SYSTEM_DATA[0], self.get_application_id()))
         if hasattr(sys, "_MEIPASS"): Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(Path(sys._MEIPASS, "assets"))
         self.utils_css = self.__class__.UTILS_CSS + "\n"
-        self.bind_property("css", CSS(), "css", SYNC_BIND)
+        self.bind_property("css", CSS(priority=Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1), "css", SYNC_BIND)
         for i in ("utils-css", "color-css"): self.bind_property(i, CSS(), "css", SYNC_BIND)
         self.data_folder = data_folder or Gio.File.new_for_path(DATA)
         self.add_actions(*actions)
@@ -4014,17 +4208,15 @@ class App(Application):
         if command_line: self.connect("command-line", command_line)
         if window_removed: self.connect("window-removed", window_removed)
         if log and GLib.getenv("NO_LOG") != "1":
-            Task(Log).start()
             self.add_actions(("log", self.__class__.log, "F8"))
+            Task.invoke(Log, log=False)
         StyleManager.get_default().bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
 
     @staticmethod
     def log(*_):
         if Log.instance:
             if Log.instance.get_mapped(): Log.instance.set_visible(False)
-            else:
-                Log.instance.opened = True
-                Log.instance.present()
+            else: Log.instance.present()
 
     @staticmethod
     def quit_default(*args):
@@ -4160,8 +4352,8 @@ class PaintableTask(GObject.Object):
                 except:
                     h = ""
                 Task.invoke(Online.Intervention, uri, h)
-            else: print("paintable task:", uri, error)
-        else: print("paintable task:", args)
+            else: print("PaintableTask:", uri, error)
+        else: print("PaintableTask:", args)
 
     def get_zip_bytes(self):
         if not self.uri: return
@@ -4180,7 +4372,7 @@ class PaintableTask(GObject.Object):
                 data = None
             else:
                 data = Online.Request(self.uri, headers=self.headers)
-        except Exception as e: return Task.invoke(self.error, *(self.data, self.uri, None, None, self.media_stream_args, e)) if self.error else print("paintable task:", self.uri, e)
+        except Exception as e: return Task.invoke(self.error, *(self.data, self.uri, None, None, self.media_stream_args, e)) if self.error else print("PaintableTask:", self.uri, e)
         p = self.data_to_paintable(data, self.uri, error=self.error, media_stream_args=self.media_stream_args)
         if self.func and p and self.data: self.func(p, self.data)
         elif self.func and p: self.func(p)
@@ -4470,7 +4662,7 @@ class Online:
             else: h.append(k, v)
         if Log.online: print("Fetching:", message.get_uri().to_string(), "Headers:", he)
         try: return Online.get_data(Online.Session.send_and_read(message, cancellable))
-        except Exception as e: print(e)
+        except Exception as e: print("Request:", e)
 
     @staticmethod
     def get_data(b, e=None):
@@ -4505,7 +4697,7 @@ class Online:
             else: h.append(k, v)
         if Log.online: print("Fetching:", message.get_uri().to_string(), "Headers:", he)
         try: return Online.get_data(Online.Session.send_and_read(message, cancellable))
-        except Exception as e: print(e)
+        except Exception as e: print("MultipartRequest:", e)
 
     @staticmethod
     def add_cookie(name="", value="", domain="", path="/", expires=9999999999):
@@ -4597,7 +4789,7 @@ class Online:
             r = i.get("sameSite", 256)
             if r != 256:
                 try: c.set_same_site_policy(r)
-                except Exception as e: print(e)
+                except Exception as e: print("BrowserIntervention:", e)
             c.set_http_only(i.get("isHttpOnly", False))
             Online.Cookies.add_cookie(c)
         if GLib.getenv("USER_AGENT"):
@@ -4659,7 +4851,7 @@ class Task:
     def gio_run(t, *args):
         try:
             t.target(*t.args, **t.kwargs)
-        except Exception as e: print(e)
+        except Exception as e: print("Task:", e)
         del t.target
         del t.args
         del t.kwargs
@@ -5343,38 +5535,67 @@ def do_gst():
     except:
         Gst = False
 
+class LogObject(ListObject):
+    type = GObject.Property(type=str)
+    time = GObject.Property(type=GLib.DateTime)
+    message = GObject.Property(type=str)
+
+class LogItem(ListItem):
+    def __init__(self):
+        super().__init__(child=Gtk.Box(halign=Gtk.Align.START))
+        self.time = Title(halign=Gtk.Align.START, valign=Gtk.Align.CENTER, wrap=False, selectable=True, css_classes=["time"], xalign=0)
+        self.message = Title(valign=Gtk.Align.CENTER, selectable=True, css_classes=["message"], xalign=0)
+        self.get_child().append(self.time)
+        Log.instance.bind_property("time", self.time, "visible", DEFAULT_BIND)
+        self.get_child().append(self.message)
+
+    def bind(self):
+        self.bindings = [self.item.bind_property("time", self.time, "label", DEFAULT_BIND, self.__class__.time_bind), self.item.bind_property("type", self.message, "name", DEFAULT_BIND), self.item.bind_property("message", self.message, "label", DEFAULT_BIND)]
+
+    @staticmethod
+    def time_bind(b, v): return v.format("%T") if v else ""
+
 class Log(ApplicationWindow):
     instance = None
-    box = GObject.Property(type=object)
-    opened = GObject.Property(type=bool, default=False)
-    empty = GObject.Property(type=bool, default=True)
+    palette = False
+    online = False
+    toast = True
+    task = False
+    mediastream = False
+    paintabletask = False
     command = GObject.Property(type=Gtk.TextView)
-    time = GObject.Property(type=Gtk.Button)
+    time = GObject.Property(type=bool, default=True)
+    list = GObject.Property(type=List, default=List(LogObject))
+
     def __init__(self):
-        super().__init__(hide_on_close=True, visible=False, title="Log", default_width=360, default_height=364, content=ToastOverlay())
-        self.actions = Gio.SimpleActionGroup()
-        self.insert_action_group(self.__class__.__name__.lower(), self.actions)
-        self.time = Button(t=Gtk.ToggleButton, tooltip_text="Time", icon_name="preferences-system-time")
-        Window.controller_init(self)
+        listview = Gtk.ListView(factory=LogItem.factory)
+        listview.set_css_classes([])
+        overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(child=listview))
+        toolbar = ToolbarView(vexpand=True, content=overlay)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(toolbar)
+        super().__init__(application=None, hide_on_close=True, visible=False, title="Log", default_width=360, default_height=364, content=box)
+        listview.set_model(Gtk.NoSelection(model=self.list))
         self.add_css_class("log")
         from re import compile as Regex
         self.__class__.ansi_escape = Regex(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(child=self.box))
-        empty = StatusPage(title="Empty", icon_name="preferences-system-notifications-symbolic")
-        self.bind_property("empty", empty, "visible", DEFAULT_BIND)
-        toolbar = ToolbarView(vexpand=True, content=overlay)
-        overlay.add_overlay(empty)
+        overlay.add_overlay(StatusPage(title="Empty", icon_name="preferences-system-notifications-symbolic"))
+        self.list.bind_property("n-items", overlay.get_last_child(), "visible", DEFAULT_BIND, invert_bool_bind)
         header = HeaderBar()
-        d = dict((i, self.__class__.__name__.lower() + "." + i.lower().replace(" ", "-")) for i in ("Toast", "Online", "Task", "Palette", "MediaStream", "PaintableTask"))
+        d = dict((i, "win." + i.lower().replace(" ", "-")) for i in ("Toast", "Online", "Task", "Palette", "MediaStream", "PaintableTask"))
         m = Menu(d)
         f = get_variant(False)
-        for i in d: self.add_action(Gio.SimpleAction.new_stateful(i.lower().replace(" ", "-"), None, f))
-        self.lookup_action("toast").set_state(get_variant(True))
-        header.pack_start(self.time)
+        for i in d:
+            a = Gio.SimpleAction.new_stateful(i.lower().replace(" ", "-"), None, f)
+            a.connect("notify::state", self.__class__.action_state_changed)
+            self.add_action(a)
+        header.pack_start(Button(t=Gtk.ToggleButton, bindings=[(self, "time", None, "active", SYNC_BIND)], tooltip_text="Time", icon_name="preferences-system-time"))
         header.pack_end(Button(t=Gtk.MenuButton, css_classes=("flat",), icon_name="open-menu", menu_model=m, tooltip_text="Options"))
         header.pack_end(Button(callback=self.__class__.clear_all, tooltip_text="Clear All", icon_name="edit-clear-all", css_classes=("flat", "circular", "destructive-action",)))
         toolbar.add_top_bar(header)
+        self.command = Gtk.TextView(valign=Gtk.Align.END)
+        box.append(self.command)
+        Log.instance = self
         if getattr(sys, "stderr", False):
             self.__class__.stderr = sys.stderr
             sys.stderr.original_write = sys.stderr.write
@@ -5386,16 +5607,9 @@ class Log(ApplicationWindow):
         if getattr(sys, "excepthook", False):
             self.__class__.default_excepthook = sys.excepthook
             sys.excepthook = self.__class__.handle_error
-        self.command = Gtk.TextView(valign=Gtk.Align.END)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.append(toolbar)
-        box.append(self.command)
-        self.get_content().set_child(box)
-        self.__class__.instance = self
 
-    def add_action(self, action): self.actions.add_action(action)
-
-    def lookup_action(self, name): return self.actions.lookup_action(name)
+    @staticmethod
+    def action_state_changed(a, s): setattr(Log, a.get_name(), a.get_state().unpack())
 
     @staticmethod
     def on_key_pressed(e, v, c, s):
@@ -5413,26 +5627,9 @@ class Log(ApplicationWindow):
 
     @staticmethod
     def handle_error(*args):
-        Log.default_excepthook(*args)
-        Log.instance.present()
-
-    @classproperty
-    def palette(*_): return Log.instance.lookup_action("palette").get_state().unpack() if Log.instance else False
-
-    @classproperty
-    def online(*_): return Log.instance.lookup_action("online").get_state().unpack() if Log.instance else False
-
-    @classproperty
-    def toast(*_): return Log.instance.lookup_action("toast").get_state().unpack() if Log.instance else False
-
-    @classproperty
-    def task(*_): return Log.instance.lookup_action("task").get_state().unpack() if Log.instance else False
-
-    @classproperty
-    def mediastream(*_): return Log.instance.lookup_action("mediastream").get_state().unpack() if Log.instance else False
-
-    @classproperty
-    def paintabletask(*_): return Log.instance.lookup_action("paintabletask").get_state().unpack() if Log.instance else False
+        if Log.instance:
+            Log.default_excepthook(*args)
+            Log.instance.present()
 
     @staticmethod
     def clear_all(b):
@@ -5440,43 +5637,29 @@ class Log(ApplicationWindow):
         while self.box.get_first_child(): self.box.get_first_child().unparent()
         self.empty = True
 
-    def text_to_label(self, text, **kwargs):
-        box = Gtk.Box(**kwargs)
-        text = Log.ansi_escape.sub("", text)
-        t = Gtk.Label(css_name="time", yalign=0, xalign=0, label=GLib.DateTime.new_now_local().format("%T"), selectable=True)
-        box.append(t)
-        self.time.bind_property("active", t, "visible", DEFAULT_BIND)
-        box.append(Gtk.Label(css_name="message",  yalign=0, xalign=0, label=text, wrap=True, selectable=True))
-        return box
-
     @staticmethod
     def add_error(text):
-        self = Log.instance
-        if getattr(self, "stderr", False):
-            try: Task.invoke(self.stderr.original_write, text, log=False)
-            except: pass
-        if text.strip():
-            Task.invoke(self.check_size, log=False)
-            Task.invoke(setattr, self, "empty", False, log=False)
-            Task.invoke(self.box.append, self.text_to_label(text.strip(), css_name="error"), log=False)
-            Task.invoke(self.present, log=False)
-
-    def check_size(self):
-        if self.box and len([i for i in self.box]) > 100: self.box.remove(self.box.get_first_child())
+        if getattr(Log.instance, "stderr", False): Log.instance.stderr.original_write(text)
+        if Log.instance and text.strip():
+            if len(Log.instance.list) > 50: Log.instance.list.remove(0)
+            Log.instance.list.append(LogObject(type="error", time=GLib.DateTime.new_now_local(), message=Log.ansi_escape.sub("", text).strip()))
 
     @staticmethod
     def add_out(text):
-        self = Log.instance
-        if getattr(self, "stdout", False):
-            try: Task.invoke(self.stdout.original_write, text, log=False)
-            except: pass
-        if text.strip():
-            Task.invoke(self.check_size, log=False)
-            Task.invoke(setattr, self, "empty", False, log=False)
-            Task.invoke(self.box.append, self.text_to_label(text.strip(), css_name="log"), log=False)
-            if self.opened and not self.get_visible(): Task.invoke(self.present, log=False)
+        if getattr(Log.instance, "stdout", False): Log.instance.stdout.original_write(text)
+        if Log.instance and text.strip():
+            if len(Log.instance.list) > 50: Log.instance.list.remove(0)
+            Log.instance.list.append(LogObject(type="out", time=GLib.DateTime.new_now_local(), message=Log.ansi_escape.sub("", text.strip())))
 
 App.UTILS_CSS += """
+.log listview { background: none; }
+.log row { padding: 0px; }
+.log row box { padding: 4px; border-spacing: 4px; }
+.log .time,
+.log .message { font-size: 18px; }
+.log .time { font-weight: bold; }
+.log #error { color: var(--error-color); font-weight: bold; }
+
 :root { --color-1: var(--window-bg-color); --color-2: var(--window-bg-color); --color-3: var(--window-bg-color); }
 masonry view { border-spacing: 10px; margin: 10px; }
 masonry view > column { border-spacing: 10px; }
@@ -5532,12 +5715,6 @@ menu-font-row { padding: 0px 2px 0px 12px; }
 menu-color-row button,
 menu-font-row button { background: none; }
 
-.log time,
-.log message { font-size: 18px; padding-left: 8px; }
-.log time { font-weight: bold; }
-.log error message { color: var(--error-color); font-weight: bold; }
-.log viewport { padding-bottom: 8px; }
-
 row.destructive-action { background: var(--destructive-bg-color); color: white; }
 
 bar-chart { background: none; border-spacing: 4px; }
@@ -5557,6 +5734,9 @@ donut-chart { min-height: 300px; min-width: 300px; }
 donut-chart-legend { border-spacing: 6px; padding: 6px; }
 donut-chart-legend item { border-spacing: 4px; }
 donut-chart-legend color { min-height: 18px; min-width: 18px; border-radius: 100%; }
+
+preferencesgroup { border-spacing: 6px; }
+preferencesgroup > box.header { min-height: 34px; }
 
 row.color colorbutton,
 row.color colorbutton > button > colorswatch,
