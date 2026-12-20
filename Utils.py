@@ -13,7 +13,7 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import WrapBox, PreferencesRow, ActionRow, ApplicationWindow, AlertDialog, Application, Dialog, ClampLayout, Avatar, ToastOverlay, Toast as ToastObject, AboutDialog, ShortcutsDialog, ShortcutsSection, ShortcutsItem, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, ViewStack, ViewSwitcherSidebar, StyleManager, ColorScheme, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
+from gi.repository.Adw import ToastOverlay, Toast as ToastObject, ShortcutsDialog, ShortcutsSection, ShortcutsItem, Dialog, AlertDialog, ViewStack, ViewSwitcherSidebar, WrapBox, ApplicationWindow, Application, ClampLayout, Avatar, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -662,7 +662,7 @@ class HeaderBar(Gtk.HeaderBar):
             self.get_first_child().get_child().get_last_child().append(self.controls)
         if self.get_ancestor(NavigationView):
             self.back_button = Button(callback=self.__class__.go_back, tooltip_text="Back", icon_name="go-previous")
-            self.binds.append(self.get_ancestor(NavigationView).get_navigation_stack().bind_property("n-items", self.back_button, "name", DEFAULT_BIND, self.__class__.page_bind))
+            self.binds.append(self.get_ancestor(NavigationView).bind_property("visible-page", self.back_button, "visible", DEFAULT_BIND, self.__class__.page_bind))
             self.get_first_child().get_child().get_first_child().prepend(self.back_button)
         p = self.get_ancestor(NavigationPage) or self.get_ancestor(Dialog)
         if not self.get_title_widget() and p:
@@ -674,16 +674,7 @@ class HeaderBar(Gtk.HeaderBar):
     def go_back(b): b.get_ancestor(NavigationView).pop()
 
     @staticmethod
-    def page_bind(b, v):
-        Task.invoke(HeaderBar.do_page, b.get_property("target"))
-        return ""
-
-    @staticmethod
-    def do_page(b):
-        v = b.get_ancestor(NavigationView)
-        if not v: return
-        m = v.get_navigation_stack()
-        b.set_visible(m.get_n_items() > 1)
+    def page_bind(b, v): return v and v != b.get_property("source").get_navigation_stack().get_item(0) and b.get_property("target").is_ancestor(v)
 
 class StatusPage(Gtk.Box):
     icon_name = GObject.Property(type=str)
@@ -1714,6 +1705,74 @@ class PopupDialog(GObject.Object):
             if s: l.add(s)
         return list(l)
 
+class AboutDialog(PopupDialog):
+    application_name = GObject.Property(type=str)
+    issue_url = GObject.Property(type=str)
+    website = GObject.Property(type=str)
+    application_icon = GObject.Property(type=str)
+    license_type = GObject.Property(type=Gtk.License, default=Gtk.License.UNKNOWN)
+    developer_name = GObject.Property(type=str)
+    version = GObject.Property(type=str)
+    release_notes = GObject.Property(type=str)
+
+    def __init__(self, **kwargs):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START)
+        view = NavigationView()
+        toolbar = ToolbarView(content=Gtk.ScrolledWindow(css_classes=["main-page"], child=box))
+        super().__init__(content_height=570, content_width=360, content=view)
+        view.add(NavigationPage(child=toolbar, title="About"))
+        self.add_css_class("about")
+        header = HeaderBar(title_widget=Bin())
+        header.pack_end(PopupDialogButton())
+        toolbar.add_top_bar(header)
+        for k, v in kwargs.items(): setattr(self, k, v)
+        s = StatusPage()
+        s.get_first_child().set_properties(pixel_size=128, css_classes=["icon-dropshadow"])
+        self.bind_property("application-icon", s, "icon-name", DEFAULT_BIND)
+        self.bind_property("application-name", s, "title", DEFAULT_BIND)
+        self.bind_property("developer-name", s, "description", DEFAULT_BIND)
+        box.append(s)
+        box.append(Button(bindings=[(self, "version", None, "label"), (None, "label", None, "visible", DEFAULT_BIND, bool_bind)], callback=self.__class__.copy_version, halign=Gtk.Align.CENTER, css_classes=["app-version"]))
+        groups = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["groups"])
+        details = RowsGroup()
+        details.add(PageRow(title="What's New", name="New"))
+        r = LinkRow(title="Website")
+        self.bind_property("website", r, "link", DEFAULT_BIND)
+        r.bind_property("link", r, "visible", DEFAULT_BIND, bool_bind)
+        details.add(r)
+        groups.append(details)
+        support = RowsGroup()
+        r = LinkRow(title="Report an Issue")
+        self.bind_property("issue-url", r, "link", DEFAULT_BIND)
+        r.bind_property("link", r, "visible", DEFAULT_BIND, bool_bind)
+        support.add(r)
+        groups.append(support)
+        credits = RowsGroup()
+        credits.add(PageRow(title="Legal"))
+        groups.append(credits)
+        box.append(groups)
+        toolbar = ToolbarView(content=StatusPage(icon_name="info-outline-symbolic", title="Empty"))
+        header = HeaderBar()
+        toolbar.add_top_bar(header)
+        view.add(NavigationPage(child=toolbar, title="What's New", tag="New"))
+        l = Title(selectable=True, halign=Gtk.Align.FILL)
+        self.bind_property("license-type", l, "label", DEFAULT_BIND, self.__class__.license_bind)
+        l.bind_property("label", l, "visible", DEFAULT_BIND, bool_bind)
+        toolbar = ToolbarView(content=l)
+        header = HeaderBar()
+        toolbar.add_top_bar(header)
+        view.add(NavigationPage(child=toolbar, title="Legal", tag="Legal"))
+
+    def get_application_name(self): return self.application_name
+
+    @staticmethod
+    def license_bind(b, v): return Gtk.License(v).name.replace("_", " ")
+
+    @staticmethod
+    def copy_version(b):
+        Gdk.Display.get_default().get_clipboard().set(b.get_label())
+        Toast("Copied to clipboard")
+
 class BarChartBar(ListObject):
     title = GObject.Property(type=str)
     value = GObject.Property(type=int)
@@ -2028,7 +2087,7 @@ class TimedButton(Gtk.Button):
         super().__init__(child=Gtk.DrawingArea(), css_classes=["flat", "circular", "timed"], **kwargs)
         if callback:
             self.do_reached = callback
-        if not self.rgba: StyleManager.get_default().bind_property("accent-color-rgba", self, "rgba", DEFAULT_BIND)
+        if not self.rgba and App.default: App.default.get_style_manager().bind_property("accent-color-rgba", self, "rgba", DEFAULT_BIND)
         self.get_child().set_draw_func(self.__class__.do_draw_func)
         for i in ("sensitive", "visible"): self.connect(f"notify::{i}", self.__class__.changed)
 
@@ -2214,6 +2273,9 @@ class RowsGroup(Gtk.Box):
     title = GObject.Property(type=str)
     description = GObject.Property(type=str)
 
+    def __iter__(self):
+        for i in self.listbox: yield i
+
     @GObject.Property(type=bool, default=False)
     def separate_rows(self): return getattr(self, "_separate_rows", False)
 
@@ -2334,6 +2396,91 @@ class EntryPrompt(Prompt):
         e.get_ancestor(Dialog).emit("response", "confirm")
         e.get_ancestor(Dialog).close()
 
+class PreferencesRow(Gtk.ListBoxRow):
+    title = GObject.Property(type=str)
+    title_selectable = GObject.Property(type=str)
+    use_markup = GObject.Property(type=bool, default=False)
+    use_underline = GObject.Property(type=bool, default=False)
+
+    def get_title(self): return self.title
+    def get_title_selectable(self): return self.title_selectable
+    def get_use_markup(self): return self.use_markup
+    def get_use_underline(self): return self.use_underline
+    def set_title(self, v): setattr(self, "title", v)
+    def set_title_selectable(self, v): setattr(self, "title_selectable", v)
+    def set_use_markup(self, v): setattr(self, "use_markup", v)
+    def set_use_underline(self, v): setattr(self, "use_underline", v)
+
+class ActionRow(PreferencesRow):
+    activatable_widget = GObject.Property(type=Gtk.Widget)
+    subtitle = GObject.Property(type=str)
+
+    @GObject.Signal
+    def activated(self): return self.do_activate()
+
+    def __init__(self, **kwargs):
+        child = Gtk.Box(css_classes=["header"], valign=Gtk.Align.CENTER)
+        kwargs.setdefault("activatable", False)
+        kwargs.setdefault("selectable", True)
+        super().__init__(child=child, **kwargs)
+        self.prefixes = Gtk.Box(visible=False, css_classes=["prefixes"])
+        title_box = Gtk.Box(css_classes=["title"])
+        title = Gtk.Label(css_classes=["title"])
+        subtitle = Gtk.Label(css_classes=["subtitle"])
+        self.bind_property("title", title, "label", DEFAULT_BIND)
+        self.bind_property("subtitle", subtitle, "label", DEFAULT_BIND)
+        for i in (title, subtitle): title_box.append(i)
+        self.suffixes = Gtk.Box(visible=False, halign=Gtk.Align.END, hexpand=True, css_classes=["suffixes"])
+        for i in (self.prefixes, title_box, self.suffixes): child.append(i)
+        e = Gtk.GestureClick(button=0)
+        e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+        e.connect("released", self.__class__.emit_activate, "released")
+        self.add_controller(e)
+        self.connect("activate", self.__class__.emit_activate)
+
+    def add_suffix(self, v):
+        self.suffixes.append(v)
+        self.suffixes.set_visible(True)
+
+    def add_prefix(self, v):
+        self.prefixes.append(v)
+        self.prefixes.set_visible(True)
+
+    def emit_activate(e, *_): (e if isinstance(e, Gtk.Widget) else e.get_widget()).emit("activated")
+
+    def do_activate(self):
+        if self.activatable_widget: self.activatable_widget.emit("mnemonic-activate", False)
+
+    def remove(self, v):
+        if v and v.is_ancestor(self): v.unparent()
+        self.prefixes.set_visible(bool(self.prefixes.get_first_child()))
+        self.suffixes.set_visible(bool(self.suffixes.get_first_child()))
+
+    def get_activatable_widget(self): return self.activatable_widget
+    def get_subtitle(self): return self.subtitle
+    def set_activatable_widget(self, v): setattr(self, "activatable_widget", v)
+    def set_subtitle(self, v): setattr(self, "subtitle", v)
+
+class PageRow(ActionRow):
+    def __init__(self, **kwargs):
+        super().__init__(activatable=True, **kwargs)
+        self.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+
+    def do_activate(self):
+        page = self.get_name() if self.get_name() != f"Utils+{self.__class__.__name__}" else self.get_title()
+        view = self.get_ancestor(NavigationView)
+        if page and view: view.push_by_tag(page)
+
+class LinkRow(ActionRow):
+    link = GObject.Property(type=str)
+    def __init__(self, **kwargs):
+        super().__init__(activatable=True, **kwargs)
+        self.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+        self.bind_property("link", self, "tooltip-text", DEFAULT_BIND)
+
+    def do_activate(self): launch(self.link)
+
 class ExpanderRow(PreferencesRow):
     subtitle = GObject.Property(type=str)
 
@@ -2356,7 +2503,7 @@ class ExpanderRow(PreferencesRow):
         a.add_css_class("header")
         a.connect("activated", self.__class__.activated)
         i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="adw-expander-arrow-symbolic")
-        s = a.get_template_child(ActionRow, "suffixes")
+        s = a.suffixes
         s.set_visible(True)
         s.append(i)
         self.bind_property("title", a, "title", DEFAULT_BIND)
@@ -4111,6 +4258,10 @@ class CSS(Gtk.CssProvider):
 
     def dark_bind(b, v): Gtk.InterfaceColorScheme.DARK if v else Gtk.InterfaceColorScheme.LIGHT
 
+    def color_scheme_bind(b, v):
+        if isinstance(v, Gtk.InterfaceColorScheme): return 4 if v == Gtk.InterfaceColorScheme.DARK else 1
+        else: return Gtk.InterfaceColorScheme.DARK if "DARK" in v.name else Gtk.InterfaceColorScheme.LIGHT
+
 class App(Application):
     @classproperty
     def default(cls, *_): return cls.get_default()
@@ -4124,7 +4275,7 @@ class App(Application):
     css = GObject.Property(type=str)
     utils_css = GObject.Property(type=str)
 
-    def __init__(self, shortcuts=None, data=None, activate=None, shutdown=None, file_open=None, command_line=None, info=None, actions=(), about=True, window_removed=None, install=True, log=True, data_folder=False, **kwargs):
+    def __init__(self, shortcuts=None, data=None, activate=None, shutdown=None, file_open=None, command_line=None, info=None, actions=(), about=True, window_removed=None, install=True, log=True, data_folder=False, theme=Gtk.InterfaceColorScheme.DEFAULT, **kwargs):
         shortcuts = shortcuts or {}
         if kwargs.get("flags", None) == None and "flags" in kwargs:
             del kwargs["flags"]
@@ -4210,7 +4361,13 @@ class App(Application):
         if log and GLib.getenv("NO_LOG") != "1":
             self.add_actions(("log", self.__class__.log, "F8"))
             Task.invoke(Log, log=False)
-        StyleManager.get_default().bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
+        try:
+            if "no-portals" in (GLib.getenv("GDK_DEBUG") or "") or theme != Gtk.InterfaceColorScheme.DEFAULT:
+                Gtk.Settings.get_default().set_property("gtk-interface-color-scheme", theme)
+                Gtk.Settings.get_default().bind_property("gtk-interface-color-scheme", self.get_style_manager(), "color-scheme", SYNC_BIND, CSS.color_scheme_bind, CSS.color_scheme_bind)
+            elif theme == Gtk.InterfaceColorScheme.DEFAULT: self.get_style_manager().bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
+        except Exception as e:
+            print("App:", e)
 
     @staticmethod
     def log(*_):
@@ -4259,9 +4416,7 @@ class App(Application):
         info.setdefault("Branding", ["#000000", "#ffffff"])
 
     @staticmethod
-    def default_show_about(*_):
-        if App.default.about.get_mapped(): App.default.about.close()
-        App.default.about.present(Window.current if Window.current and Window.current.get_visible() and Window.current.get_mapped() else None)
+    def default_show_about(*_): App.default.about.present()
 
     @staticmethod
     def default_show_shortcuts(*_):
@@ -5785,7 +5940,7 @@ status-page image.icon { padding-bottom: 10px; -gtk-icon-size: 128px; color: col
 status-page .description { padding-top: 14px; }
 
 media spinner,
-image.spinner { padding: 160px 160px; }
+image.spinner { padding: 160px 80px; }
 
 @keyframes spin {
   to {
@@ -5802,4 +5957,9 @@ image.spinner { padding: 160px 160px; }
 .spinner,
 .spinner image { -gtk-icon-size: 70px; transform-origin: center; animation: spin-icon 1s linear infinite; }
 .spinner image { transform: scale(0.7); }
+
+.about .main-page { margin-top: 12px; }
+.about .groups { padding: 0px 10px; border-spacing: 18px; }
+.about .app-version { margin: 10px 0px 18px 0px; }
+.about .description { padding: 4px 0px 0px 0px; }
 """.strip()
