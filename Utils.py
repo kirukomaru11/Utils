@@ -768,19 +768,18 @@ class Dialog(Object, Dialog):
             if hasattr(i, "get_child") and isinstance(i.get_child(), Dialog): l.add(i.get_child())
         return list(l)
 
-class ApplicationWindow(Object, ApplicationWindow):
+class Window(Object, ApplicationWindow):
     @classproperty
     def current(cls, *_): return next((i for i in Gtk.Window.list_toplevels() if isinstance(i, cls)), None)
 
-    def __init__(self, **kwargs):
-        kwargs.setdefault("application", App.default)
-        super().__init__(**kwargs)
-        if self.get_application():
-            app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
-            app = app.lower().strip("-")
-            self.add_css_class(app + "-window")
-        self.add_css_class(self.__class__.__name__.lower())
-        self.__class__.controller_init(self)
+    @classmethod
+    def get_all(cls): return [i for i in Gtk.Window.list_toplevels() if isinstance(i, cls)]
+
+    @staticmethod
+    def get_presentable():
+        for i in reversed(Gtk.Window.list_toplevels()):
+            if hasattr(i, "popup_dialog") or not i.get_visible() or isinstance(i, Log) or not i.get_surface(): continue
+            return i
 
     def controller_init(self, widget=None):
         widget = widget or self
@@ -839,23 +838,25 @@ class ApplicationWindow(Object, ApplicationWindow):
             if hasattr(self.__class__, "on_key_released"): e.connect("key-released", self.__class__.on_key_released)
             if hasattr(self.__class__, "on_key_pressed"): e.connect("key-pressed", self.__class__.on_key_pressed)
             widget.add_controller(e)
-        if hasattr(self.__class__, "on_map"): self.connect("map", self.__class__.on_map)
+        if hasattr(self.__class__, "on_map"): widget.connect("map", self.__class__.on_map)
 
-class Window(ApplicationWindow):
-    @staticmethod
-    def get_presentable():
-        for i in reversed(Gtk.Window.list_toplevels()):
-            if hasattr(i, "popup_dialog") or not i.get_visible() or isinstance(i, Log) or not i.get_surface(): continue
-            return i
-
-    def __init__(self, **kwargs):
-        if "title" in kwargs:
-            title = kwargs["title"]
-        else:
-            title = App.default.about.get_application_name() if App.default and App.default.about else App.default.get_application_id().rsplit(".", 1)[-1] if App.default else self.__class__.__name__
+    def __init__(self, content=None, **kwargs):
+        kwargs.setdefault("application", App.default)
+        kwargs.setdefault("title", App.default.about.get_application_name() if App.default and App.default.about else App.default.get_application_id().rsplit(".", 1)[-1] if App.default else self.__class__.__name__)
+        kwargs.setdefault("css_name", "window")
+        kwargs.setdefault("height_request", 1)
+        kwargs.setdefault("width_request", 1)
+        kwargs.setdefault("default_width", 100)
+        kwargs.setdefault("default_height", 100)
         toast_overlay = ToastOverlay()
-        super().__init__(css_name=kwargs["css_name"] if "css_name" in kwargs else "window", application=App.default, content=toast_overlay, title=title, height_request=1, width_request=1, default_width=100, default_height=100)
-        if "content" in kwargs: self.set_content(kwargs["content"])
+        super().__init__(content=toast_overlay, **kwargs)
+        if content: self.set_content(content)
+        if self.get_application():
+            app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
+            app = app.lower().strip("-")
+            self.add_css_class(app + "-window")
+        self.add_css_class(self.__class__.__name__.lower())
+        self.__class__.controller_init(self)
 
     def add_actions(self, *actions):
         for i in actions:
@@ -871,13 +872,10 @@ class Window(ApplicationWindow):
             if accels != "" and self.get_application(): self.get_application().set_accels_for_action(f"win.{name}", accels.split(" "))
             if callback: self.lookup_action(name).connect("notify::state", callback, self)
 
-    def get_content(self): return ApplicationWindow.get_content(self).get_child()
-
-    def set_content(self, w): return ApplicationWindow.get_content(self).set_child(w)
-
-    def get_child(self): return Window.get_content(self)
-
-    def set_child(self, w): return Window.set_content(self, w)
+    def get_content(self): return super().get_content().get_child()
+    def set_content(self, w): return super().get_content().set_child(w)
+    def get_child(self): return self.get_content()
+    def set_child(self, w): return self.set_content(w)
 
     def get_widget_at_popover(self, popover=None, x=0, y=0):
         if not popover: return
@@ -1286,6 +1284,8 @@ class DataWindow(Window):
                 d[p] = v
             self.get_data().new(table=self.__class__.table, names=tuple(d.keys()), values=tuple(d.values()))
 
+    def get_id(self): return self.id
+
     @staticmethod
     def changed(self, p):
         i = p.get_name().replace("-", "_")
@@ -1297,20 +1297,12 @@ class DataWindow(Window):
             p = i.replace("_", " ").title()
         self.get_data().update(table=self.__class__.table, column=p, conditions="ID = ?", conds=(self.id,), value=v)
 
-    @classmethod
-    def get_all(cls):
-        ws = []
-        for w in App.default.get_windows():
-            if not isinstance(w, cls): continue
-            ws.append(w)
-        return ws
-
     @staticmethod
     def get_data(): return App.default.data
 
     @classmethod
     def restore(cls, new=False):
-        d = cls.get_data().read(table="Windows", return_dict=True, force_tuple=True)
+        d = cls.get_data().read(table=cls.table, return_dict=True, force_tuple=True)
         if not d:
             if new: cls()
             return
@@ -1557,28 +1549,29 @@ class PopupDialog(Object, GObject.Object):
         return self if self else None
 
     def __init__(self, title="", content=None, window=None, dialog=None, window_kwargs=None, dialog_kwargs=None, css_classes=None, **kwargs):
-        super().__init__(css_classes=css_classes or [], title=title, window=window, dialog=dialog, content=content)
         dialog_kwargs = dialog_kwargs or {}
         window_kwargs = window_kwargs or {}
-        for i in (dialog_kwargs, window_kwargs): i.update(kwargs)
-        if not "application" in window_kwargs:
-            window_kwargs["application"] = App.default if App.default.get_active_window() else None
-        for i in ("content_width", "content_height"):
-            if i in window_kwargs:
-                window_kwargs[i.replace("content", "default")] = window_kwargs[i]
-                del window_kwargs[i]
-        for i in ("default_width", "default_height"):
-            if i in dialog_kwargs:
-                dialog_kwargs[i.replace("default", "content")] = dialog_kwargs[i]
-                del dialog_kwargs[i]
+        window_kwargs["application"] = None
+        for i in ("width", "height"):
+            if f"content_{i}" in kwargs:
+                dialog_kwargs.setdefault(f"content_{i}", kwargs.get(f"content_{i}", 360))
+                if not f"default_{i}" in kwargs: window_kwargs.setdefault(f"default_{i}", kwargs.get(f"content_{i}", 360))
+            if f"default_{i}" in kwargs:
+                window_kwargs.setdefault(f"default_{i}", kwargs.get(f"default_{i}", 360))
+                if not f"content_{i}" in kwargs: dialog_kwargs.setdefault(f"content_{i}", kwargs.get(f"default_{i}", 360))
+            if f"content_{i}" in kwargs: del kwargs[f"content_{i}"]
+            if f"default_{i}" in kwargs: del kwargs[f"default_{i}"]
+        super().__init__(css_classes=css_classes or [], title=title, window=window, dialog=dialog, content=content, **kwargs)
         self.window_kwargs = window_kwargs
         self.dialog_kwargs = dialog_kwargs
         self.setup_window()
         self.setup_dialog()
 
+    def get_mapped(self): return self.dialog.get_mapped() or self.window.get_mapped()
+
     def setup_window(self):
         if not getattr(self, "_window", None):
-            self.window = ApplicationWindow(**self.window_kwargs)
+            self.window = Window(**self.window_kwargs)
         if not getattr(self.window, "popup_dialog", None):
             self.window.set_properties(content=ToastOverlay())
             self.window.connect("close-request", self.__class__.do_close)
@@ -1705,13 +1698,12 @@ class AboutDialog(PopupDialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START)
         view = NavigationView()
         toolbar = ToolbarView(content=Gtk.ScrolledWindow(css_classes=["main-page"], child=box))
-        super().__init__(content_height=570, content_width=360, content=view, window_kwargs={"hide_on_close": True})
+        super().__init__(content_height=570, content_width=360, content=view, window_kwargs={"hide_on_close": True}, **kwargs)
         view.add(NavigationPage(child=toolbar, title="About"))
         self.add_css_class("about")
         header = HeaderBar(title_widget=Bin())
         header.pack_end(PopupDialogButton())
         toolbar.add_top_bar(header)
-        for k, v in kwargs.items(): setattr(self, k, v)
         s = StatusPage()
         s.get_first_child().set_properties(pixel_size=128, css_classes=["icon-dropshadow"])
         self.bind_property("application-icon", s, "icon-name", DEFAULT_BIND)
@@ -2315,7 +2307,7 @@ class GroupsPage(Gtk.ScrolledWindow):
 
     def remove(self, i): self.get_child().get_child().remove(i)
 
-class Prompt(Dialog):
+class Prompt(PopupDialog):
     body = GObject.Property(type=str)
     body_use_markup = GObject.Property(type=bool, default=False)
     close_response = GObject.Property(type=str, default="close")
@@ -2339,7 +2331,7 @@ class Prompt(Dialog):
         kwargs.setdefault("responses_appearances", {})
         kwargs.setdefault("responses_labels", {})
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        super().__init__(child=Gtk.WindowHandle(child=box), **kwargs)
+        super().__init__(content=Gtk.WindowHandle(child=box), **kwargs)
         for i in ("responses", "responses-appearances", "responses-labels", "prefer-wide-layout"): self.connect(f"notify::{i}", self.__class__.response_area_change)
         message_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["message-area"])
         heading = Title(css_classes=["title-3"])
@@ -2361,13 +2353,15 @@ class Prompt(Dialog):
         if self.responses:
             self.set_property("close-response", self.responses[0])
             self.set_response_appearance(self.responses[-1], appearance)
-        self.connect("closed", self.__class__.do_close)
-        Window.controller_init(self)
+        Window.controller_init(self, self.window)
+        Window.controller_init(self, self.dialog)
 
     @staticmethod
-    def do_close(self):
+    def do_close(w):
+        self = PopupDialog.get_self(w)
         if getattr(self, "responding", False): return
-        if self.responses: self.respond(self.close_response)
+        if self and self.responses: self.respond(self.close_response)
+        PopupDialog.do_close(w)
 
     def set_response_appearance(self, id, appearance):
         self.responses_appearances[id] = appearance
@@ -2404,7 +2398,7 @@ class Prompt(Dialog):
         self.responding = False
 
     def button_callback(b):
-        self = b.get_ancestor(Prompt)
+        self = PopupDialog.get_self(b)
         if self: self.respond(b.get_name())
 
 class EntryPrompt(Prompt):
@@ -2427,10 +2421,12 @@ class EntryPrompt(Prompt):
     def set_text(self, v=""): return self.get_child().get_buffer().set_property("text", v or "") if isinstance(self.get_child(), Gtk.TextView) else self.get_child().set_text(v or "")
 
     @staticmethod
-    def on_map(self):
-        if isinstance(self.get_child(), Gtk.Editable) or isinstance(self.get_child(), EntryRow): self.get_child().set_text(self.default_text or "")
-        else: self.get_child().get_buffer().set_text(self.default_text or "")
-        if self.get_mapped(): self.get_child().grab_focus()
+    def on_map(w):
+        self = PopupDialog.get_self(w)
+        if self:
+            if isinstance(self.get_child(), Gtk.Editable) or isinstance(self.get_child(), EntryRow): self.get_child().set_text(self.default_text or "")
+            else: self.get_child().get_buffer().set_text(self.default_text or "")
+            if self.get_mapped(): self.get_child().grab_focus()
 
     @staticmethod
     def activate(e):
@@ -2790,20 +2786,21 @@ class TagRow(PreferencesRow):
     new = GObject.Property(type=Gtk.Button)
     button = GObject.Property(type=Gtk.Button)
     wrapbox = GObject.Property(type=WrapBox)
-    prompt = GObject.Property(type=Gtk.Widget)
+    prompt = GObject.Property(type=GObject.Object)
+    tag = GObject.Property(type=str)
+    tag_class = GObject.Property(type=object)
 
-    def __init__(self, tags=None, activate=None, title="Tag", tag_class="", tag=None, drag=True, **kwargs):
+    def __init__(self, tags=None, activate=None, drag=True, **kwargs):
         self.activate = activate
-        super().__init__(overflow=Gtk.Overflow.HIDDEN, focusable=False, activatable=False, title=title, **kwargs)
-        self.tag_class = tag_class or Tag
+        kwargs.setdefault("title", "Tag")
+        kwargs.setdefault("tag_class", Tag)
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, focusable=False, activatable=False, **kwargs)
         self.add_css_class("tags")
         self.new = Button(callback=self.__class__.button_activate, css_classes=("circular",), tooltip_text="Add", icon_name="list-add")
-        self.prompt = EntryPrompt(self.__class__.prompt_activate, heading=f"New {tag or title.rstrip('s')}")
-        self.prompt.tagrow = self
         self.button, self.wrapbox = Button(overflow=Gtk.Overflow.HIDDEN, callback=self.__class__.button_activate, css_classes=("flat",), child=Gtk.Box(halign=Gtk.Align.CENTER)), WrapBox(child_spacing=4, line_spacing=4)
         self.wrapbox.tag = Gtk.Label(css_name="drag-tag")
         self.button.get_child().append(Gtk.Image(icon_name="list-add-symbolic"))
-        self.button.get_child().append(Gtk.Label(css_classes=("heading",), label=f"Add {title}"))
+        self.button.get_child().append(Gtk.Label(css_classes=("heading",), label=f"Add {self.title}"))
         if drag:
             d = Gtk.DragSource(actions=Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
             for i in ("prepare", "drag-begin", "drag-end"): d.connect(i, getattr(self.__class__, i.replace("-", "_")))
@@ -2824,13 +2821,16 @@ class TagRow(PreferencesRow):
         self.take_focus()
 
     def take_focus(self):
-        if self.prompt.get_mapped(): self.prompt.get_extra_child().grab_focus()
+        if self.prompt and self.prompt.get_mapped(): self.prompt.get_extra_child().grab_focus()
         elif self.get_mapped(): self.grab_focus()
 
     @staticmethod
     def button_activate(b):
         self = b.get_ancestor(TagRow)
         if not self: return
+        if not self.prompt:
+            self.prompt = EntryPrompt(self.__class__.prompt_activate, heading=f"New {self.tag or self.title.rstrip('s')}")
+            self.prompt.tagrow = self
         self.prompt.present(self.get_root())
         self.take_focus()
 
@@ -4377,8 +4377,8 @@ class App(Object, Application):
 
     @staticmethod
     def persist_windows_window_removed(a, w):
-        wi = [i for i in Gtk.Window.list_toplevels() if isinstance(i, Window)]
-        if not wi or not isinstance(w, Window): return
+        wi = DataWindow.get_all()
+        if not wi or not isinstance(w, DataWindow): return
         App.default.data.delete(table="Windows", conditions="ID = ?", conds=(w.get_id(),))
 
     def add_actions(self, *actions):
@@ -5706,7 +5706,7 @@ class LogItem(ListItem):
     @staticmethod
     def time_bind(b, v): return v.format("%T") if v else ""
 
-class Log(ApplicationWindow):
+class Log(Window):
     instance = None
     palette = False
     online = False
