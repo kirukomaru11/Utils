@@ -2785,7 +2785,6 @@ class SpinRow(ActionRow):
         self.configure = self.spin_button.configure
         self.update = self.spin_button.update
         self.add_suffix(self.spin_button)
-        self.add_css_class("spin")
 
 class ComboRow(ActionRow):
     enable_search = GObject.Property(type=bool, default=False)
