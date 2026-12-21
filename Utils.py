@@ -2486,7 +2486,7 @@ class Prompt(PopupDialog):
         self.bind_property("extra-child", child, "child", DEFAULT_BIND)
         child.bind_property("child", child, "visible", DEFAULT_BIND, bool_bind)
         for i in (heading, body, child): message_area.append(i)
-        box.append(Gtk.ScrolledWindow(max_content_width=360, max_content_height=500, propagate_natural_height=True, propagate_natural_width=True, css_classes=["body-scrolled-window"], child=message_area))
+        box.append(message_area)
         self.response_area = Gtk.Box(css_classes=["response-area"])
         box.append(self.response_area)
         self.add_css_class("prompt")
@@ -2528,8 +2528,8 @@ class Prompt(PopupDialog):
     @staticmethod
     def on_key_pressed(e, kv, *_):
         if kv == Gdk.KEY_Escape:
-            self = e.get_widget()
-            self.respond(self.close_response)
+            self = PopupDialog.get_self(e.get_widget())
+            if self: self.respond(self.close_response)
             return True
 
     def respond(self, id):
@@ -6138,6 +6138,7 @@ image.spinner { padding: 160px 80px; }
 .about .description { padding: 4px 0px 0px 0px; }
 .shortcuts .navigation-box { margin-top: 10px; }
 .shortcuts .navigation-box .toggle { border-radius: 99px; padding: 3px 12px; }
+.prompt windowhandle box > .title-3 { padding: 0px 6px; }
 
 stacksidebar row { padding: 3px 8px; }
 """.strip()
