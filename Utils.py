@@ -13,7 +13,13 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import Dialog, ViewStack, ViewSwitcherSidebar, WrapBox, ApplicationWindow, Application, ClampLayout, Avatar, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
+from gi.repository.Adw import Dialog, WrapBox, ClampLayout
+from gi.repository.Adw import Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType
+from gi.repository.Adw import TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget
+from gi.repository.Adw import ViewStack, ViewSwitcherSidebar
+from gi.repository.Adw import NavigationView, NavigationPage, OverlaySplitView
+from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
+from gi.repository.Adw import Carousel, Avatar
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -760,7 +766,30 @@ class Title(Gtk.Label):
         kwargs.setdefault("hexpand", True)
         super().__init__(**kwargs)
 
+try:
+    from gi.repository.Adw import ApplicationWindow
+except:
+    ApplicationWindow = Gtk.ApplicationWindow
+
+class ToastOverlay(Gtk.Overlay):
+    def add_toast(self, toast):
+        self.add_overlay(toast)
+        toast.set_transition_duration(250)
+        toast.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+        toast.set_reveal_child(True)
+        if toast.timeout: GLib.timeout_add(toast.timeout * 1000, toast.dismiss)
+
+class WindowContent(ToastOverlay):
+    def __init__(self, **kwargs): super().__init__(**kwargs)
+
+class DialogContent(ToastOverlay):
+    def __init__(self, **kwargs): super().__init__(**kwargs)
+
 class Dialog(Object, Dialog):
+    def __init__(self, child=None, **kwargs):
+        super().__init__(child=DialogContent(child=child), **kwargs)
+        self.add_toast = self.get_property("child").add_toast
+
     def get_all():
         l = set()
         for i in Gtk.Window.list_toplevels():
@@ -849,14 +878,22 @@ class Window(Object, ApplicationWindow):
         kwargs.setdefault("width_request", 1)
         kwargs.setdefault("default_width", 100)
         kwargs.setdefault("default_height", 100)
-        super().__init__(content=ToastOverlay(), **kwargs)
-        if content: self.set_content(content)
+        super().__init__(content=WindowContent(child=content), **kwargs)
+        if ApplicationWindow == Gtk.ApplicationWindow:
+            self.bind_property("content", self, "child", DEFAULT_BIND)
+            self.set_titlebar(Bin())
+        self.add_toast = self.get_property("content").add_toast
         if self.get_application():
             app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
             app = app.lower().strip("-")
             self.add_css_class(app + "-window")
         self.add_css_class(self.__class__.__name__.lower())
         self.__class__.controller_init(self)
+
+    if ApplicationWindow == Gtk.ApplicationWindow:
+        content = GObject.Property(type=Gtk.Widget)
+        def add_breakpoint(*_): pass
+        def get_visible_dialog(*_): return
 
     def add_actions(self, *actions):
         for i in actions:
@@ -872,8 +909,8 @@ class Window(Object, ApplicationWindow):
             if accels != "" and self.get_application(): self.get_application().set_accels_for_action(f"win.{name}", accels.split(" "))
             if callback: self.lookup_action(name).connect("notify::state", callback, self)
 
-    def get_content(self): return super().get_content().get_child()
-    def set_content(self, w): return super().get_content().set_child(w)
+    def get_content(self): return self.get_property("content").get_child()
+    def set_content(self, w): return self.get_property("content").set_child(w)
     def get_child(self): return self.get_content()
     def set_child(self, w): return self.set_content(w)
 
@@ -1535,7 +1572,6 @@ class PopupDialog(Object, GObject.Object):
     def dialog(self, dialog):
         self._dialog = dialog
         if self.dialog and not getattr(self.dialog, "popup_dialog", None):
-            self.dialog.set_properties(child=ToastOverlay())
             self.dialog.connect("closed", self.__class__.do_close)
             self.bind_property("title", self.dialog, "title", DEFAULT_BIND)
             self.dialog.popup_dialog = self
@@ -2146,7 +2182,7 @@ class TimedButton(Object, Gtk.Button):
         super().__init__(child=Gtk.DrawingArea(), css_classes=["flat", "circular", "timed"], **kwargs)
         if callback:
             self.do_reached = callback
-        if not self.rgba and App.default: App.default.get_style_manager().bind_property("accent-color-rgba", self, "rgba", DEFAULT_BIND)
+        if not self.rgba and App.default and hasattr(App.default, "get_style_manager"): App.default.get_style_manager().bind_property("accent-color-rgba", self, "rgba", DEFAULT_BIND)
         self.get_child().set_draw_func(self.__class__.do_draw_func)
         for i in ("sensitive", "visible"): self.connect(f"notify::{i}", self.__class__.changed)
 
@@ -2176,7 +2212,7 @@ class TimedButton(Object, Gtk.Button):
             try:
                 GLib.source_remove(s)
                 del self.source
-            except: pass
+            except: return
 
     def do_clicked(self, *_):
         if not self.should(): return
@@ -4375,7 +4411,7 @@ class CSS(Object, Gtk.CssProvider):
         if isinstance(v, Gtk.InterfaceColorScheme): return 4 if v == Gtk.InterfaceColorScheme.DARK else 1
         else: return Gtk.InterfaceColorScheme.DARK if "DARK" in v.name else Gtk.InterfaceColorScheme.LIGHT
 
-class App(Object, Application):
+class App(Object, Gtk.Application):
     @classproperty
     def default(cls, *_): return cls.get_default()
 
@@ -4457,10 +4493,16 @@ class App(Object, Application):
             self.add_actions(("log", self.__class__.log, "F8"))
             Task.invoke(Log, log=False)
         try:
+            from gi.repository.Adw import StyleManager, init
+            init()
+            self.get_style_manager = StyleManager.get_default
+        except:
+            pass
+        try:
             if "no-portals" in (GLib.getenv("GDK_DEBUG") or "") or theme != Gtk.InterfaceColorScheme.DEFAULT:
                 Gtk.Settings.get_default().set_property("gtk-interface-color-scheme", theme)
-                Gtk.Settings.get_default().bind_property("gtk-interface-color-scheme", self.get_style_manager(), "color-scheme", SYNC_BIND, CSS.color_scheme_bind, CSS.color_scheme_bind)
-            elif theme == Gtk.InterfaceColorScheme.DEFAULT: self.get_style_manager().bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
+                if hasattr(self, "get_style_manager"): Gtk.Settings.get_default().bind_property("gtk-interface-color-scheme", self.get_style_manager(), "color-scheme", SYNC_BIND, CSS.color_scheme_bind, CSS.color_scheme_bind)
+            elif theme == Gtk.InterfaceColorScheme.DEFAULT and hasattr(self, "get_style_manager"): self.get_style_manager().bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
         except Exception as e:
             print("App:", e)
 
@@ -5147,14 +5189,6 @@ class Button:
             source.bind_property(b[1], b[2] if b[2] else button, b[3], b[4] if len(b) >= 5 and b[4] else DEFAULT_BIND, b[5] if len(b) >= 6 else None)
         return button
 
-class ToastOverlay(Gtk.Overlay):
-    def add_toast(self, toast):
-        self.add_overlay(toast)
-        toast.set_transition_duration(250)
-        toast.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
-        toast.set_reveal_child(True)
-        if toast.timeout: GLib.timeout_add(toast.timeout * 1000, toast.dismiss)
-
 class Toast(Gtk.Revealer):
     timeout = GObject.Property(type=int, default=5)
     title = GObject.Property(type=str)
@@ -5182,7 +5216,7 @@ class Toast(Gtk.Revealer):
             t = Window.get_presentable() or next(iter(Window.get_all()), None) or next(iter(Dialog.get_all()), None)
             if isinstance(t, Window) and isinstance(t.get_visible_dialog(), Dialog):
                 t = t.get_visible_dialog()
-            if t: t.get_property("content" if t.find_property("content") else "child").add_toast(self)
+            if t: t.add_toast(self)
 
     def dismiss(b):
         self = b if isinstance(b, Toast) else b.get_ancestor(Toast)
