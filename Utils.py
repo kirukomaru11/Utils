@@ -1375,9 +1375,10 @@ class DataWindow(Window):
         return l
 
 class DBUS:
-    def __init__(self, interfaces=None, name="", path="", callback=None, connection=None, bus_type=None, register=True):
+    def __init__(self, interfaces=None, name="", path="", callback=None, connection=None, bus_type=None, register=True, owner_flag=Gio.BusNameOwnerFlags.REPLACE):
         super().__init__()
         self.connection, self.bus_type, self.interfaces, self.name, self.path, self.callback = connection, bus_type, interfaces or {}, name, path, callback
+        self.owner_flag = owner_flag
         self.xml = "<!DOCTYPE node PUBLIC '-//freedesktop//DTD D-BUS Object Introspection 1.0//EN' 'http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd'><node>"
         for i, vv in self.interfaces.items():
             self.xml += f"<interface name='{i}'>"
@@ -1413,7 +1414,7 @@ class DBUS:
                 self.connection = Gio.bus_get_sync(self.bus_type)
             else:
                 self.connection = App.default.get_dbus_connection()
-                if self.connection: Gio.bus_own_name_on_connection(self.connection, self.name, Gio.BusNameOwnerFlags.REPLACE)
+                if self.connection: Gio.bus_own_name_on_connection(self.connection, self.name, self.owner_flag)
         if self.connection:
             self.node_info = Gio.DBusNodeInfo.new_for_xml(self.xml)
             for i in self.node_info.interfaces: self.registration_ids.append(self.connection.register_object_with_closures2(self.path, i, self.do_call))
@@ -5823,7 +5824,7 @@ VersionInfo = sys.version_info
 ARGS = sys.argv
 
 SEPARATOR = GLib.DIR_SEPARATOR_S
-HERE = GLib.get_current_dir()
+CWD = HERE = GLib.get_current_dir()
 HOME = GLib.get_home_dir()
 SYSTEM_DATA = GLib.get_system_data_dirs()
 SYSTEM_CONFIG = GLib.get_system_config_dirs()
