@@ -6138,7 +6138,7 @@ image.spinner { padding: 160px 80px; }
 .about .description { padding: 4px 0px 0px 0px; }
 .shortcuts .navigation-box { margin-top: 10px; }
 .shortcuts .navigation-box .toggle { border-radius: 99px; padding: 3px 12px; }
-.prompt windowhandle box > .title-3 { padding: 0px 6px; }
+.prompt windowhandle .title-3 { padding: 0px 10px; }
 
 stacksidebar row { padding: 3px 8px; }
 """.strip()
