@@ -827,7 +827,7 @@ class Window(Object, ApplicationWindow):
     @staticmethod
     def get_presentable():
         for i in reversed(Gtk.Window.list_toplevels()):
-            if hasattr(i, "popup_dialog") or not i.get_visible() or isinstance(i, Log) or not i.get_surface(): continue
+            if hasattr(i, "popup_dialog") or not i.get_visible() or isinstance(i, Log) or not i.get_surface() or not i.get_css_name() == "window": continue
             return i
 
     def controller_init(self, widget=None):
