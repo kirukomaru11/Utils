@@ -1582,7 +1582,7 @@ class PopupDialog(Object, GObject.Object):
             if f"default_{i}" in kwargs: del kwargs[f"default_{i}"]
         super().__init__(window_kwargs=window_kwargs, dialog_kwargs=dialog_kwargs, css_classes=css_classes or [], title=title, window=window, dialog=dialog, content=content, **kwargs)
 
-    def get_mapped(self): return self.dialog.get_mapped() or self.window.get_mapped()
+    def get_mapped(self): return (self.dialog and self.dialog.get_mapped()) or (self.window and self.window.get_mapped())
 
     def get_child(self):
         if self.content: return self.content.get_parent()
@@ -6015,9 +6015,9 @@ row.action { padding: 9px 12px; min-height: 36px; }
 row.entry { padding: 0px 14px; min-height: 54px; }
 
 row.entry.has-title.focused overlay > text,
-row.entry.has-title.has-text overlay > text { margin-top: 14px; }
+row.entry.has-title.has-text overlay > text { margin-top: 16px; }
 row.entry.has-title.focused overlay > textview,
-row.entry.has-title.has-text overlay > textview { margin-top: 10px; }
+row.entry.has-title.has-text overlay > textview { margin-top: 12px; }
 
 row.entry overlay > placeholder { transition: all 0.2s; margin: 18px 0px 0px 0px; opacity: var(--dim-opacity); }
 row.entry.has-text overlay > placeholder,
