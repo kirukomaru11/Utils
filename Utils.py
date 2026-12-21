@@ -2599,7 +2599,7 @@ class ActionRow(PreferencesRow):
         kwargs.setdefault("selectable", True)
         super().__init__(child=child, **kwargs)
         self.add_css_class("action")
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, css_classes=["title"])
+        title_box = Gtk.Box(valign=Gtk.Align.CENTER, orientation=Gtk.Orientation.VERTICAL, hexpand=True, css_classes=["title"])
         title = Title(ellipsize=True, css_classes=["title"])
         subtitle = Title(ellipsize=True, css_classes=["subtitle"])
         self.bind_property("title", title, "label", DEFAULT_BIND)
