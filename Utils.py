@@ -2536,7 +2536,7 @@ class Prompt(PopupDialog):
     def respond(self, id):
         self.responding = True
         if self.confirm_callback:
-            if id != self.close_response and self.callback: self.callback(self, id)
+            if id != self.close_response and self.callback: self.callback(self)
         elif self.callback: self.callback(self, id)
         self.close()
         self.responding = False
@@ -3146,6 +3146,7 @@ class EntryRow(PreferencesRow):
         self.add_css_class("entry")
         if single_line:
             self.text_widget = Gtk.Text(valign=Gtk.Align.CENTER)
+            self.set_position = self.text_widget.set_position
         else:
             self.text_widget = Gtk.TextView(hexpand=True, valign=Gtk.Align.CENTER, vscroll_policy=Gtk.ScrollablePolicy.NATURAL, wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         self.text_widget.set_css_classes([])
@@ -3196,7 +3197,7 @@ class PasswordRow(EntryRow):
     def __init__(self, **kwargs):
         super().__init__(hide_button=False, **kwargs)
         self.text_widget.set_properties(input_purpose=Gtk.InputPurpose.PASSWORD, visibility=False)
-        self.add_suffix(Button(callback=self.__class__.do_password_button, tooltip_text="Hide Text", focus_on_click=True, can_focus=True, focusable=True, bindings=[(None, "tooltip-text", None, "icon-name", DEFAULT_BIND, self.__class__.icon_bind), (None, "tooltip-text", self.text_widget, "visibility", DEFAULT_BIND, self.__class__.tooltip_bind)]))
+        self.add_suffix(Button(css_classes=["flat"], callback=self.__class__.do_password_button, tooltip_text="Hide Text", focus_on_click=True, can_focus=True, focusable=True, bindings=[(None, "tooltip-text", None, "icon-name", DEFAULT_BIND, self.__class__.icon_bind), (None, "tooltip-text", self.text_widget, "visibility", DEFAULT_BIND, self.__class__.tooltip_bind)]))
 
     @staticmethod
     def do_password_button(b): b.set_tooltip_text(("Show" if "Hide" in b.get_tooltip_text() else "Hide") + " Text")
@@ -6111,6 +6112,7 @@ toggle-group { border-spacing: 2px; }
 toggle-group:not(.icons) > toggle > box { border-spacing: 6px; }
 toggle-group:not(.icons) > toggle { padding: 0px 10px; }
 
+status-page { padding: 0px 10px; }
 status-page image.icon { padding-bottom: 10px; -gtk-icon-size: 128px; color: color-mix(in srgb, currentColor 55%, transparent); }
 status-page .description { padding-top: 14px; }
 
