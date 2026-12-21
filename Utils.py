@@ -13,12 +13,11 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
+from gi.repository.Adw import NavigationView, NavigationPage, OverlaySplitView
+from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 from gi.repository.Adw import Dialog, WrapBox, ClampLayout
 from gi.repository.Adw import Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType
 from gi.repository.Adw import TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget
-from gi.repository.Adw import ViewStack, ViewSwitcherSidebar
-from gi.repository.Adw import NavigationView, NavigationPage, OverlaySplitView
-from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 from gi.repository.Adw import Carousel, Avatar
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
@@ -645,6 +644,12 @@ class ToolbarView(Object, Gtk.Overlay):
     def get_top_bars(self): return [i for i in self.top_bar]
     def get_bottom_bars(self): return [i for i in self.bottom_bar]
 
+class Stack(Gtk.Stack):
+    def add_titled_with_icon(self, child, name, title, icon):
+        page = self.add_titled(child, name, title)
+        page.set_property("icon-name", icon)
+        return page
+
 class HeaderBar(Gtk.HeaderBar):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -693,8 +698,7 @@ class StatusPage(Object, Gtk.Box):
         image.bind_property("icon-name", image, "visible", DEFAULT_BIND, bool_bind)
         self.append(image)
         for i in ("title", "description"):
-            it = Gtk.Label()
-            it.add_css_class("title-1" if i == "title" else i)
+            it = Title(css_classes=["title-1" if i == "title" else i])
             self.bind_property(i, it, "label", DEFAULT_BIND)
             it.bind_property("label", it, "visible", DEFAULT_BIND, bool_bind)
             self.append(it)
@@ -722,6 +726,7 @@ class Clamp(Bin):
     tightening_threshold = GObject.Property(type=int, default=400)
     orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
     def __init__(self, child=None, bind=True, **kwargs):
+        kwargs.setdefault("css_name", "clamp")
         Gtk.Widget.__init__(self, **kwargs)
         l = ClampLayout(unit=LengthUnit.PX)
         for i in ("maximum-size", "tightening-threshold", "orientation"): self.bind_property(i, l, i, DEFAULT_BIND)
@@ -757,14 +762,29 @@ class ListBinding:
         return source.bind_property(source_prop, target, target_prop, DEFAULT_BIND, bind)
 
 class Title(Gtk.Label):
-    def __init__(self, **kwargs):
-        kwargs.setdefault("justify", Gtk.Justification.CENTER)
-        kwargs.setdefault("wrap", True)
-        kwargs.setdefault("wrap_mode", Pango.WrapMode.WORD_CHAR)
-        kwargs.setdefault("halign", Gtk.Align.CENTER)
-        kwargs.setdefault("css_classes", ["heading"])
-        kwargs.setdefault("hexpand", True)
+    def __init__(self, ellipsize=False, **kwargs):
+        if ellipsize == True:
+            kwargs.setdefault("halign", Gtk.Align.START)
+            kwargs.setdefault("ellipsize", Pango.EllipsizeMode.END)
+            kwargs.setdefault("justify", Gtk.Justification.LEFT)
+            kwargs.setdefault("xalign", 0)
+            kwargs.setdefault("max_width_chars", 60)
+            kwargs.setdefault("single_line_mode", True)
+        else:
+            if not type(ellipsize) == bool: kwargs.setdefault("ellipsize", ellipsize)
+            kwargs.setdefault("justify", Gtk.Justification.CENTER)
+            kwargs.setdefault("wrap", True)
+            kwargs.setdefault("wrap_mode", Pango.WrapMode.WORD_CHAR)
+            kwargs.setdefault("halign", Gtk.Align.CENTER)
+            kwargs.setdefault("css_classes", ["heading"])
+            kwargs.setdefault("hexpand", True)
         super().__init__(**kwargs)
+        if ellipsize == True: self.bind_property("label", self, "tooltip-text", DEFAULT_BIND, self.__class__.ellipsize_bind)
+
+    @staticmethod
+    def ellipsize_bind(b, v):
+        self = b.get_property("source")
+        return (GLib.markup_escape_text(v) if self.get_use_markup() else v) if v and len(v) > self.get_max_width_chars() else ""
 
 try:
     from gi.repository.Adw import ApplicationWindow
@@ -1411,7 +1431,7 @@ class DBUS:
     def path(i): return "/" + i.replace(".", "/")
 
 class AutocompleteItem(ListItem):
-    def __init__(self): super().__init__(child=Gtk.Label(xalign=0))
+    def __init__(self): super().__init__(child=Title(ellipsize=True))
 
     def bind(self):
         self.bindings = [self.item.bind_property("string", self.get_child(), "label", DEFAULT_BIND)]
@@ -2166,7 +2186,7 @@ class DonutChartLegend(Object, Gtk.Box):
             d.color = DonutChart.get_color(self, n)
             d.set_draw_func(self.__class__.do_draw_func)
             b.append(d)
-            b.append(Gtk.Label(label=DonutChart.get_tooltip(self, i)))
+            b.append(Title(ellipsize=True, label=DonutChart.get_tooltip(self, i)))
             self.append(b)
 
     @staticmethod
@@ -2385,11 +2405,11 @@ class RowsGroup(Object, Gtk.Box):
         for i in ("title", "description", "header-suffix"): self.connect(f"notify::{i}", self.__class__.sync_header)
         self.header = Gtk.CenterBox(css_classes=["header"], hexpand=True, valign=Gtk.Align.CENTER)
         box = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.START, css_classes=["labels"], orientation=Gtk.Orientation.VERTICAL)
-        title = Gtk.Label(css_classes=["heading", "h4"], ellipsize=Pango.EllipsizeMode.END)
+        title = Title(ellipsize=True, css_classes=["heading", "h4"])
         self.bind_property("title", title, "label", DEFAULT_BIND)
         self.bind_property("title", title, "visible", DEFAULT_BIND, bool_bind)
         box.append(title)
-        description = Gtk.Label(css_classes=["body", "dimmed"], wrap=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        description = Title(css_classes=["body", "dimmed"])
         self.bind_property("description", description, "label", DEFAULT_BIND)
         self.bind_property("description", description, "visible", DEFAULT_BIND, bool_bind)
         box.append(description)
@@ -2578,12 +2598,15 @@ class ActionRow(PreferencesRow):
         kwargs.setdefault("selectable", True)
         super().__init__(child=child, **kwargs)
         self.add_css_class("action")
-        title_box = Gtk.Box(hexpand=True, css_classes=["title"])
-        title = Gtk.Label(css_classes=["title"])
-        subtitle = Gtk.Label(css_classes=["subtitle"])
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, css_classes=["title"])
+        title = Title(ellipsize=True, css_classes=["title"])
+        subtitle = Title(ellipsize=True, css_classes=["subtitle"])
         self.bind_property("title", title, "label", DEFAULT_BIND)
         self.bind_property("subtitle", subtitle, "label", DEFAULT_BIND)
-        for i in (title, subtitle): title_box.append(i)
+        for i in (title, subtitle):
+            i.bind_property("label", i, "visible", DEFAULT_BIND, bool_bind)
+            self.bind_property("use-markup", i, "use-markup", DEFAULT_BIND)
+            title_box.append(i)
         child.append(title_box)
         e = Gtk.GestureClick(button=0)
         e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -2717,7 +2740,7 @@ class ButtonRow(PreferencesRow):
         i = Gtk.Image(valign=Gtk.Align.CENTER, css_classes=["start", "icon"])
         self.bind_property("start-icon-name", i, "icon-name", DEFAULT_BIND)
         box.append(i)
-        i = Gtk.Label(ellipsize=Pango.EllipsizeMode.NONE, css_classes=["title"])
+        i = Gtk.Label(css_classes=["title"])
         self.bind_property("title", i, "label", DEFAULT_BIND)
         box.append(i)
         i = Gtk.Image(valign=Gtk.Align.CENTER, css_classes=["end", "icon"])
@@ -2894,15 +2917,11 @@ class Tag(Gtk.Button):
         box = Gtk.Box()
         super().__init__(child=box, focusable=bool(tagrow.activate) if tagrow else False, halign=Gtk.Align.START, css_name=css_name)
         self.tag = tag
-        l = Gtk.Label(use_markup=False, ellipsize=Pango.EllipsizeMode.END)
+        l = Title(ellipsize=True)
         self.bind_property("tag", l, "label", DEFAULT_BIND)
-        l.bind_property("label", l, "tooltip-text", DEFAULT_BIND, self.__class__.tooltip_bind)
         box.append(l)
         if close: box.append(Button(css_name="remove", callback=self.__class__.remove, css_classes=("circular",), icon_name="window-close"))
         if tagrow: tagrow.wrapbox.append(self)
-
-    @staticmethod
-    def tooltip_bind(b, v): return v if len(v) > 20 else ""
 
     @staticmethod
     def do_clicked(b):
@@ -3339,7 +3358,7 @@ class ToggleGroup(Object, Gtk.Box):
     def remove_all(self): self.toggles.set_model(None)
 
 class InlineViewSwitcher(ToggleGroup):
-    @GObject.Property(type=ViewStack)
+    @GObject.Property(type=Gtk.Widget)
     def stack(self): return getattr(self, "_stack", None)
 
     @stack.setter
@@ -6119,4 +6138,6 @@ image.spinner { padding: 160px 80px; }
 .about .description { padding: 4px 0px 0px 0px; }
 .shortcuts .navigation-box { margin-top: 10px; }
 .shortcuts .navigation-box .toggle { border-radius: 99px; padding: 3px 12px; }
+
+stacksidebar row { padding: 3px 8px; }
 """.strip()
