@@ -13,7 +13,7 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import ToastOverlay, Toast as ToastObject, ShortcutsDialog, ShortcutsSection, ShortcutsItem, Dialog, ViewStack, ViewSwitcherSidebar, WrapBox, ApplicationWindow, Application, ClampLayout, Avatar, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
+from gi.repository.Adw import Dialog, ViewStack, ViewSwitcherSidebar, WrapBox, ApplicationWindow, Application, ClampLayout, Avatar, NavigationView, NavigationPage, TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar, TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget, Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType, Carousel, OverlaySplitView
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -395,11 +395,11 @@ class List(Object, Gio.ListStore):
     unique = GObject.Property(type=str)
     static = GObject.Property(type=bool, default=False)
 
-    def __init__(self, t, unique="", list=False, static=False):
+    def __init__(self, t, unique="", list=False, static=False, **kwargs):
         if t == str:
             t = Gtk.StringObject
         self._dict = {}
-        super().__init__(item_class=t, item_type=t, unique=unique, static=static)
+        super().__init__(item_class=t, item_type=t, unique=unique, static=static, **kwargs)
         if list != False:
             if not type(list) == bool: self.extend(list)
             if hasattr(self.item_class, "items_changed"): self.connect("items-changed", self.item_class.items_changed)
@@ -782,7 +782,8 @@ class Window(Object, ApplicationWindow):
             return i
 
     def controller_init(self, widget=None):
-        widget = widget or self
+        widget = widget or (self if hasattr(self, "add_controller") else None)
+        if not widget: return
         if hasattr(self.__class__, "on_click"):
             for e in (Gtk.GestureClick(button=0), Gtk.GestureLongPress(button=0)):
                 e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -848,8 +849,7 @@ class Window(Object, ApplicationWindow):
         kwargs.setdefault("width_request", 1)
         kwargs.setdefault("default_width", 100)
         kwargs.setdefault("default_height", 100)
-        toast_overlay = ToastOverlay()
-        super().__init__(content=toast_overlay, **kwargs)
+        super().__init__(content=ToastOverlay(), **kwargs)
         if content: self.set_content(content)
         if self.get_application():
             app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
@@ -1504,7 +1504,7 @@ class PopupDialogButton(Gtk.Button):
     def do(self):
         self = PopupDialog.get_self(self)
         if not self: return
-        if self.window.get_mapped(): self.present()
+        if self.window and self.window.get_mapped(): self.present()
         else: self.popout()
 
     @staticmethod
@@ -1516,30 +1516,46 @@ class PopupDialog(Object, GObject.Object):
     title = GObject.Property(type=str)
 
     @GObject.Property(type=Gtk.Widget)
-    def window(self):
-        v = getattr(self, "_window", None)
-        if not v: self.setup_window()
-        return self._window
+    def window(self): return getattr(self, "_window", None)
 
     @window.setter
     def window(self, window):
         self._window = window
+        if self.window and not getattr(self.window, "popup_dialog", None):
+            self.window.connect("close-request", self.__class__.do_close)
+            self.bind_property("title", self.window, "title", DEFAULT_BIND)
+            self.window.popup_dialog = self
+            for i in self.css_classes: self.window.add_css_class(i)
+            Window.controller_init(self, self.window)
 
     @GObject.Property(type=Gtk.Widget)
-    def dialog(self):
-        v = getattr(self, "_dialog", None)
-        if not v: self.setup_dialog()
-        return self._dialog
+    def dialog(self): return getattr(self, "_dialog", None)
 
     @dialog.setter
     def dialog(self, dialog):
         self._dialog = dialog
+        if self.dialog and not getattr(self.dialog, "popup_dialog", None):
+            self.dialog.set_properties(child=ToastOverlay())
+            self.dialog.connect("closed", self.__class__.do_close)
+            self.bind_property("title", self.dialog, "title", DEFAULT_BIND)
+            self.dialog.popup_dialog = self
+            for i in self.css_classes: self.dialog.add_css_class(i)
+            Window.controller_init(self, self.dialog)
 
     css_classes = GObject.Property(type=GObject.Strv)
-    content = GObject.Property(type=Gtk.Widget)
+
+    @GObject.Property(type=Gtk.Widget)
+    def content(self): return getattr(self, "_content", None)
+
+    @content.setter
+    def content(self, v):
+        self._content = v
+        if self.dialog and self.dialog.get_mapped(): self.present()
+        elif self.window and self.window.get_mapped(): self.popout()
+        else: self.reset_content()
 
     def get_root(w):
-        if isinstance(w, PopupDialog): return (w.window.get_root() if w.window.get_mapped() else w.dialog.get_root() if w.dialog.get_mapped() else None)
+        if isinstance(w, PopupDialog): return (w.window.get_root() if w.window and w.window.get_mapped() else w.dialog.get_root() if w.dialog and w.dialog.get_mapped() else None)
         dialog = w if isinstance(w, Dialog) else w.get_ancestor(Dialog)
         return dialog if dialog else Gtk.Window.get_root(w)
 
@@ -1547,6 +1563,9 @@ class PopupDialog(Object, GObject.Object):
     def get_self(w):
         self = getattr(PopupDialog.get_root(w), "popup_dialog", None)
         return self if self else None
+
+    window_kwargs = GObject.Property(type=object)
+    dialog_kwargs = GObject.Property(type=object)
 
     def __init__(self, title="", content=None, window=None, dialog=None, window_kwargs=None, dialog_kwargs=None, css_classes=None, **kwargs):
         dialog_kwargs = dialog_kwargs or {}
@@ -1561,46 +1580,22 @@ class PopupDialog(Object, GObject.Object):
                 if not f"content_{i}" in kwargs: dialog_kwargs.setdefault(f"content_{i}", kwargs.get(f"default_{i}", 360))
             if f"content_{i}" in kwargs: del kwargs[f"content_{i}"]
             if f"default_{i}" in kwargs: del kwargs[f"default_{i}"]
-        super().__init__(css_classes=css_classes or [], title=title, window=window, dialog=dialog, content=content, **kwargs)
-        self.window_kwargs = window_kwargs
-        self.dialog_kwargs = dialog_kwargs
-        self.setup_window()
-        self.setup_dialog()
+        super().__init__(window_kwargs=window_kwargs, dialog_kwargs=dialog_kwargs, css_classes=css_classes or [], title=title, window=window, dialog=dialog, content=content, **kwargs)
 
     def get_mapped(self): return self.dialog.get_mapped() or self.window.get_mapped()
-
-    def setup_window(self):
-        if not getattr(self, "_window", None):
-            self.window = Window(**self.window_kwargs)
-        if not getattr(self.window, "popup_dialog", None):
-            self.window.set_properties(content=ToastOverlay())
-            self.window.connect("close-request", self.__class__.do_close)
-            self.bind_property("title", self.window, "title", DEFAULT_BIND)
-            self.window.popup_dialog = self
-        for i in self.css_classes: self.window.add_css_class(i)
-
-    def setup_dialog(self):
-        if not getattr(self, "_dialog", None):
-            self.dialog = Dialog(**self.dialog_kwargs)
-        if not getattr(self.dialog, "popup_dialog", None):
-            self.dialog.set_properties(child=ToastOverlay())
-            self.dialog.connect("closed", self.__class__.do_close)
-            self.bind_property("title", self.dialog, "title", DEFAULT_BIND)
-            self.dialog.popup_dialog = self
-        for i in self.css_classes: self.dialog.add_css_class(i)
 
     def get_child(self):
         if self.content: return self.content.get_parent()
 
     def remove_css_class(self, i):
         self.css_classes = [it for it in self.css_classes if not it == i]
-        self.dialog.remove_css_class(i)
-        self.window.remove_css_class(i)
+        if self.dialog: self.dialog.remove_css_class(i)
+        if self.window: self.window.remove_css_class(i)
 
     def add_css_class(self, i):
         self.css_classes = list(set([it for it in self.css_classes] + [i]))
-        self.dialog.add_css_class(i)
-        self.window.add_css_class(i)
+        if self.dialog: self.dialog.add_css_class(i)
+        if self.window: self.window.add_css_class(i)
 
     @staticmethod
     def do_close(w):
@@ -1611,8 +1606,8 @@ class PopupDialog(Object, GObject.Object):
             self.do_dispose()
 
     def pick(self, *args):
-        if self.window.get_mapped(): return self.window.pick(*args)
-        if self.dialog.get_mapped(): return self.dialog.pick(*args)
+        if self.window and self.window.get_mapped(): return self.window.pick(*args)
+        if self.dialog and self.dialog.get_mapped(): return self.dialog.pick(*args)
         return None
 
     def do_dispose(self):
@@ -1631,14 +1626,8 @@ class PopupDialog(Object, GObject.Object):
             w.destroy()
         self.do_closed = self.doing = False
 
-    def set_content(self, content=None):
-        self.set_property("content", content)
-        if self.dialog.get_mapped(): self.present()
-        elif self.window.get_mapped(): self.popout()
-        else: self.reset_content()
-
     def reset_content(self):
-        if self.window: self.window.get_property("content").set_property("child", None)
+        if self.window: self.window.set_content(None)
         if self.dialog: self.dialog.get_property("child").set_property("child", None)
         if self.content and self.content.get_parent(): self.content.unparent()
 
@@ -1654,6 +1643,8 @@ class PopupDialog(Object, GObject.Object):
         if self.window and self.window.get_mapped(): self.window.set_visible(False)
         self.reset_content()
         if self.content:
+            if not self.dialog:
+                self.dialog = Dialog(**self.dialog_kwargs)
             if not self.dialog.get_property("child").get_property("child") == self.content: self.dialog.get_property("child").set_property("child", self.content)
             if self.dialog.get_parent() and hasattr(self.dialog.get_parent(), "close"):
                 self.dialog.get_parent().close()
@@ -1664,7 +1655,7 @@ class PopupDialog(Object, GObject.Object):
 
     def popout(self):
         self.doing = True
-        if self.dialog.get_mapped():
+        if self.dialog and self.dialog.get_mapped():
             self.dialog.close()
             if self.dialog.get_parent() and hasattr(self.dialog.get_parent(), "close"):
                 self.dialog.get_parent().close()
@@ -1672,7 +1663,9 @@ class PopupDialog(Object, GObject.Object):
                 self.dialog.close()
         self.reset_content()
         if self.content:
-            if not self.window.get_property("content").get_property("child") == self.content: self.window.get_property("content").set_property("child", self.content)
+            if not self.window:
+                self.window = Window(**self.window_kwargs)
+            if not self.window.get_content() == self.content: self.window.set_content(self.content)
             self.window.present()
         self.doing = False
 
@@ -1683,6 +1676,96 @@ class PopupDialog(Object, GObject.Object):
             s = getattr(i, "popup_dialog", False)
             if s: l.add(s)
         return list(l)
+
+class Shortcut(ListObject):
+    name = GObject.Property(type=str)
+    value = GObject.Property(type=str)
+
+class ShortcutsGroup(List):
+    name = GObject.Property(type=str)
+    def __init__(self, **kwargs): super().__init__(Shortcut, **kwargs)
+
+class ShortcutsDialog(PopupDialog):
+    groups = GObject.Property(type=Gtk.FlattenListModel)
+    search = GObject.Property(type=str)
+    def __init__(self, shortcuts, **kwargs):
+        self.groups_page = GroupsPage()
+        overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(propagate_natural_height=True, propagate_natural_width=True, child=self.groups_page))
+        self.status = StatusPage(visible=False)
+        overlay.add_overlay(self.status)
+        toolbar = ToolbarView(content=overlay)
+        search = Gtk.SearchEntry(placeholder_text="Search Shortcuts")
+        header = HeaderBar(title_widget=search)
+        header.pack_end(PopupDialogButton())
+        toolbar.add_top_bar(header)
+        super().__init__(groups=Gtk.FlattenListModel.new(List(Gio.ListModel)), default_width=600, default_height=800, content=toolbar, **kwargs)
+        self.connect("notify::search", self.__class__.do_search)
+        self.add_css_class("shortcuts")
+        self.filter = WrapBox(align=0.5, child_spacing=6, line_spacing=6, css_classes=["navigation-box"])
+        self.groups_page.add(self.filter)
+        self.bind_property("search", search, "text", SYNC_BIND)
+        shortcuts = shortcuts or {}
+        for name, values in shortcuts.items(): self.append(ShortcutsGroup(name=name, list=[{"name": k, "value": v} for k, v in values.items()]))
+        self.groups.connect("items-changed", self.__class__.do, self)
+        if shortcuts: self.do()
+        else: self.do_search()
+
+    def append(self, group): self.groups.get_model().append(group)
+
+    def get_sections(self): return [i for i in self.groups.get_model()]
+
+    def do_search(self, *_):
+        t = self.search.lower()
+        self.status.set_properties(title="No Results" if t else "Empty", icon_name="edit-find-symbolic" if t else "keyboard-symbolic")
+        vv = False
+        self.filtering = True
+        for group in self.groups_page:
+            if group == self.filter:
+                for i in group: i.set_active(False)
+                v = self.groups.get_n_items() and not t
+            else:
+                v = False
+                for row in group:
+                    row.set_visible(not t or t in row.shortcut.lower() or t in row.title.lower())
+                    v = v or row.get_visible()
+            group.set_visible(v)
+            vv = vv or group.get_visible()
+        self.status.set_visible(not self.groups.get_n_items() or not vv)
+        self.filtering = False
+
+    def toggle_filter(b, *_):
+        self = PopupDialog.get_self(b)
+        if getattr(self, "filtering", False): return
+        self.filtering = True
+        for group in self.groups_page:
+            if group == self.filter:
+                for i in group:
+                    if i == b: continue
+                    i.set_active(False)
+            else: group.set_visible(not b.get_active() or group.title == b.get_label())
+        self.filtering = False
+
+    def do(*args):
+        self = next((i for i in args if isinstance(i, ShortcutsDialog)), None)
+        if not self: return
+        self.filter.remove_all()
+        self.filter.set_visible(len(self.get_sections()) > 3)
+        if self.filter.get_visible():
+            for i in self.get_sections(): self.filter.append(Button(bindings=[(i, "name", None, "label")], t=Gtk.ToggleButton, callback=self.__class__.toggle_filter))
+        for i in [i for i in self.groups_page]:
+            if not i == self.filter: self.groups_page.remove(i)
+        for group in self.get_sections():
+            g = RowsGroup()
+            group.bind_property("name", g, "title", DEFAULT_BIND)
+            for i in group:
+                row = ShortcutRow()
+                i.bind_property("name", row, "title", DEFAULT_BIND)
+                i.bind_property("value", row, "shortcut", DEFAULT_BIND, self.__class__.value_bind)
+                g.add(row)
+            self.groups_page.add(g)
+
+    @staticmethod
+    def value_bind(b, v): return " ".join(App.default.get_accels_for_action(v)) if v and v.startswith(("win.", "app.")) else v
 
 class AboutDialog(PopupDialog):
     application_name = GObject.Property(type=str)
@@ -2290,6 +2373,9 @@ class RowsGroup(Object, Gtk.Box):
     def sync_header(self, *_): self.header.set_visible(bool(self.title or self.description or self.header_suffix))
 
 class GroupsPage(Gtk.ScrolledWindow):
+    def __iter__(self):
+        for i in self.get_child().get_child(): yield i
+
     def __init__(self): super().__init__(child=Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["groups"]))
 
     def add(self, i):
@@ -2302,7 +2388,7 @@ class GroupsPage(Gtk.ScrolledWindow):
         else: self.get_child().get_child().append(i)
 
     def get_group(self, n=0):
-        groups = [i for i in self.get_child().get_child()]
+        groups = [i for i in self]
         return groups[n] if groups and len(groups) > n else None
 
     def remove(self, i): self.get_child().get_child().remove(i)
@@ -2342,6 +2428,7 @@ class Prompt(PopupDialog):
             w.bind_property("label", w, "visible", DEFAULT_BIND, bool_bind)
         child = Bin(css_classes=["child"])
         self.bind_property("extra-child", child, "child", DEFAULT_BIND)
+        child.bind_property("child", child, "visible", DEFAULT_BIND, bool_bind)
         for i in (heading, body, child): message_area.append(i)
         box.append(Gtk.ScrolledWindow(max_content_width=360, max_content_height=500, propagate_natural_height=True, propagate_natural_width=True, css_classes=["body-scrolled-window"], child=message_area))
         self.response_area = Gtk.Box(css_classes=["response-area"])
@@ -2447,19 +2534,21 @@ class ActionRow(PreferencesRow):
     def activated(self): return self.do_activate()
 
     def __init__(self, **kwargs):
-        child = Gtk.Box(css_classes=["header"], valign=Gtk.Align.CENTER)
+        child = WrapBox(css_classes=["header"], valign=Gtk.Align.CENTER)
+        self.add_suffix = child.append
+        self.add_prefix = child.prepend
+        self.remove = child.remove
         kwargs.setdefault("activatable", False)
         kwargs.setdefault("selectable", True)
         super().__init__(child=child, **kwargs)
-        self.prefixes = Gtk.Box(visible=False, css_classes=["prefixes"])
-        title_box = Gtk.Box(css_classes=["title"])
+        self.add_css_class("action")
+        title_box = Gtk.Box(hexpand=True, css_classes=["title"])
         title = Gtk.Label(css_classes=["title"])
         subtitle = Gtk.Label(css_classes=["subtitle"])
         self.bind_property("title", title, "label", DEFAULT_BIND)
         self.bind_property("subtitle", subtitle, "label", DEFAULT_BIND)
         for i in (title, subtitle): title_box.append(i)
-        self.suffixes = Gtk.Box(visible=False, halign=Gtk.Align.END, hexpand=True, css_classes=["suffixes"])
-        for i in (self.prefixes, title_box, self.suffixes): child.append(i)
+        child.append(title_box)
         e = Gtk.GestureClick(button=0)
         e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         e.set_propagation_limit(Gtk.PropagationLimit.NONE)
@@ -2467,23 +2556,53 @@ class ActionRow(PreferencesRow):
         self.add_controller(e)
         self.connect("activate", self.__class__.emit_activate)
 
-    def add_suffix(self, v):
-        self.suffixes.append(v)
-        self.suffixes.set_visible(True)
-
-    def add_prefix(self, v):
-        self.prefixes.append(v)
-        self.prefixes.set_visible(True)
-
     def emit_activate(e, *_): (e if isinstance(e, Gtk.Widget) else e.get_widget()).emit("activated")
 
     def do_activate(self):
         if self.activatable_widget: self.activatable_widget.emit("mnemonic-activate", False)
 
-    def remove(self, v):
-        if v and v.is_ancestor(self): v.unparent()
-        self.prefixes.set_visible(bool(self.prefixes.get_first_child()))
-        self.suffixes.set_visible(bool(self.suffixes.get_first_child()))
+class ShortcutLabel(Gtk.Box):
+    shortcut = GObject.Property(type=str)
+    disabled_text = GObject.Property(type=str, default="No Shortcut")
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "shortcut-label")
+        super().__init__(**kwargs)
+        self.connect("notify::shortcut", self.__class__.do)
+        self.do()
+
+    def do(self, *_):
+        while self.get_first_child(): self.get_first_child().unparent()
+        if self.shortcut:
+            for shortcut in self.shortcut.split(" "):
+                if isinstance(self.get_last_child(), Gtk.Box): self.append(Gtk.Label(css_classes=["dimmed"], label="/"))
+                box = Gtk.Box()
+                if "..." in shortcut:
+                    for i in shortcut.split("..."):
+                        success, key, mods = Gtk.accelerator_parse(i)
+                        if success:
+                            for it in Gtk.accelerator_get_label(key, mods).split("+"): box.append(Gtk.Label(css_classes=["keycap"], label=it))
+                        else: print("Shortcout:", i, "not valid")
+                        if box.get_last_child().get_label() != "...": box.append(Gtk.Label(css_classes=["dimmed"], label="..."))
+                    box.get_last_child().unparent()
+                else:
+                    success, key, mods = Gtk.accelerator_parse(shortcut)
+                    if success:
+                        for i in Gtk.accelerator_get_label(key, mods).split("+"): box.append(Gtk.Label(css_classes=["keycap"], label=i))
+                    else: print("Shortcout:", shortcut, "not valid")
+                self.append(box)
+        else:
+            l = Gtk.Label(css_classes=["dimmed"])
+            self.bind_property("disabled-text", l, "label", DEFAULT_BIND)
+            self.append(l)
+
+class ShortcutRow(ActionRow):
+    shortcut = GObject.Property(type=str)
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.add_css_class("shortcut-row")
+        l = ShortcutLabel()
+        self.bind_property("shortcut", l, "shortcut", DEFAULT_BIND)
+        self.add_suffix(l)
 
 class PageRow(ActionRow):
     def __init__(self, **kwargs):
@@ -2526,9 +2645,7 @@ class ExpanderRow(PreferencesRow):
         a.add_css_class("header")
         a.connect("activated", self.__class__.activated)
         i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="adw-expander-arrow-symbolic")
-        s = a.suffixes
-        s.set_visible(True)
-        s.append(i)
+        a.add_suffix(i)
         self.bind_property("title", a, "title", DEFAULT_BIND)
         self.bind_property("subtitle", a, "subtitle", DEFAULT_BIND)
         listbox.append(a)
@@ -4265,7 +4382,7 @@ class App(Object, Application):
     data = GObject.Property(type=Data)
     data_folder = GObject.Property(type=Gio.File)
     default_menu = GObject.Property(type=Gio.Menu)
-    shortcuts = GObject.Property(type=Gtk.Widget)
+    shortcuts = GObject.Property(type=ShortcutsDialog)
     about = GObject.Property(type=AboutDialog)
     color_css = GObject.Property(type=str)
     css = GObject.Property(type=str)
@@ -4315,25 +4432,7 @@ class App(Object, Application):
             if about:
                 self.about = AboutDialog(application_name=info["Name"], issue_url=info["Issue URL"], website=info["Website"], application_icon=info["ID"], license_type=info["License"], developer_name=info["Developer"], version=info["Version"], release_notes=info["Release Notes"][-1][-1])
             if shortcuts:
-                self.shortcuts = ShortcutsDialog()
-                if not hasattr(self.shortcuts, "add"):
-                    s = Gtk.ShortcutsSection()
-                    self.shortcuts.add_section(s)
-                for title, v in shortcuts.items():
-                    if hasattr(self.shortcuts, "add"):
-                        section = ShortcutsSection(title=title)
-                        for t, a in v.items():
-                            if a.startswith(("win.", "app.")):
-                                a = " ".join(self.get_accels_for_action(a))
-                            section.add(ShortcutsItem(title=t, accelerator=a))
-                        self.shortcuts.add(section)
-                    else:
-                        section = Gtk.ShortcutsGroup(title=title)
-                        for t, a in v.items():
-                            if a.startswith(("win.", "app.")):
-                                a = " ".join(self.get_accels_for_action(a))
-                            section.add_shortcut(Gtk.ShortcutsShortcut(title=t, accelerator=a))
-                        s.add_group(section)
+                self.shortcuts = ShortcutsDialog(shortcuts)
             if about and shortcuts:
                 self.default_menu = Menu({"Keyboard Shortcuts": "shortcuts", f"About {self.about.get_application_name()}": "about"})
             elif about:
@@ -4367,9 +4466,7 @@ class App(Object, Application):
 
     @staticmethod
     def log(*_):
-        if Log.instance:
-            if Log.instance.get_mapped(): Log.instance.set_visible(False)
-            else: Log.instance.present()
+        if Log.instance: Log.instance.present()
 
     @staticmethod
     def quit_default(*args):
@@ -4415,10 +4512,7 @@ class App(Object, Application):
     def default_show_about(*_): App.default.about.present()
 
     @staticmethod
-    def default_show_shortcuts(*_):
-        if App.default.shortcuts.get_mapped(): App.default.shortcuts.close()
-        if isinstance(App.default.shortcuts, Dialog): App.default.shortcuts.present(Window.current)
-        else: App.default.shortcuts.present()
+    def default_show_shortcuts(*_): App.default.shortcuts.present()
 
     @staticmethod
     def default_data_shutdown(a): a.data.close()
@@ -5049,27 +5143,50 @@ class Button:
         button = t(**kwargs)
         if callback: button.connect("activated" if t == ButtonRow else "clicked" if type(button) == Gtk.Button else "notify::active", callback)
         for b in bindings:
-            source = b[0] if b[0] else button
+            source = button if b[0] == None else b[0]
             source.bind_property(b[1], b[2] if b[2] else button, b[3], b[4] if len(b) >= 5 and b[4] else DEFAULT_BIND, b[5] if len(b) >= 6 else None)
         return button
 
-class Toast:
-    def __new__(cls, title="", message=None, toast_overlay=False, **kwargs):
+class ToastOverlay(Gtk.Overlay):
+    def add_toast(self, toast):
+        self.add_overlay(toast)
+        toast.set_transition_duration(250)
+        toast.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+        toast.set_reveal_child(True)
+        if toast.timeout: GLib.timeout_add(toast.timeout * 1000, toast.dismiss)
+
+class Toast(Gtk.Revealer):
+    timeout = GObject.Property(type=int, default=5)
+    title = GObject.Property(type=str)
+
+    @GObject.Signal
+    def dismissed(self):
+        self.set_transition_duration(150)
+        self.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
+        self.set_reveal_child(False)
+        GLib.timeout_add(300, self.unparent)
+
+    def __init__(self, title="", message=None, add=True, **kwargs):
         title = str(title)
         if message: print(message)
         if Log.toast: print("Toast:", title)
-        window = App.default.get_active_window()
-        if not (window and window.get_mapped()):
-            window = next((w for w in Gtk.Window.list_toplevels() if w.get_mapped()), False)
-        if isinstance(window, ApplicationWindow):
-            if window.get_visible_dialog() and isinstance(window.get_visible_dialog().get_child(), ToastOverlay):
-                toast_overlay = window.get_visible_dialog().get_child()
-        toast_overlay = toast_overlay if hasattr(toast_overlay, "add_toast") else ApplicationWindow.get_content(window) if isinstance(window, Window) else window.get_content() if hasattr(window, "get_content") else window.get_child() if hasattr(window, "get_child") else None
-        toast = None
-        if hasattr(toast_overlay, "add_toast"):
-            toast = ToastObject(title=title, use_markup=False, **kwargs)
-            Task.invoke(toast_overlay.add_toast, toast)
-        return toast
+        box = Gtk.Box(css_name="toast")
+        l = Title(css_classes=["heading"])
+        box.append(Bin(halign=Gtk.Align.START, child=l))
+        kwargs.setdefault("valign", Gtk.Align.END)
+        kwargs.setdefault("halign", Gtk.Align.CENTER)
+        super().__init__(child=box, title=title, **kwargs)
+        self.bind_property("title", l, "label", DEFAULT_BIND)
+        box.append(Button(callback=self.__class__.dismiss, tooltip_text="Dismiss", icon_name="window-close", css_classes=["circular", "flat"]))
+        if add:
+            t = Window.get_presentable() or next(iter(Window.get_all()), None) or next(iter(Dialog.get_all()), None)
+            if isinstance(t, Window) and isinstance(t.get_visible_dialog(), Dialog):
+                t = t.get_visible_dialog()
+            if t: t.get_property("content" if t.find_property("content") else "child").add_toast(self)
+
+    def dismiss(b):
+        self = b if isinstance(b, Toast) else b.get_ancestor(Toast)
+        if self: self.emit("dismissed")
 
 class Progress:
     @staticmethod
@@ -5706,7 +5823,7 @@ class LogItem(ListItem):
     @staticmethod
     def time_bind(b, v): return v.format("%T") if v else ""
 
-class Log(Window):
+class Log(PopupDialog):
     instance = None
     palette = False
     online = False
@@ -5715,7 +5832,7 @@ class Log(Window):
     mediastream = False
     paintabletask = False
     command = GObject.Property(type=Gtk.TextView)
-    time = GObject.Property(type=bool, default=True)
+    time = GObject.Property(type=bool, default=False)
     list = GObject.Property(type=List, default=List(LogObject))
 
     def __init__(self):
@@ -5725,7 +5842,11 @@ class Log(Window):
         toolbar = ToolbarView(vexpand=True, content=overlay)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(toolbar)
-        super().__init__(application=None, hide_on_close=True, visible=False, title="Log", default_width=360, default_height=364, content=box)
+        super().__init__(title="Log", default_width=360, default_height=364, content=box)
+        actions = Gio.SimpleActionGroup()
+        box.insert_action_group("log", actions)
+        self.add_action = actions.add_action
+        self.lookup_acction = actions.lookup_action
         listview.set_model(Gtk.NoSelection(model=self.list))
         self.add_css_class("log")
         from re import compile as Regex
@@ -5733,16 +5854,16 @@ class Log(Window):
         overlay.add_overlay(StatusPage(title="Empty", icon_name="preferences-system-notifications-symbolic"))
         self.list.bind_property("n-items", overlay.get_last_child(), "visible", DEFAULT_BIND, invert_bool_bind)
         header = HeaderBar()
-        d = dict((i, "win." + i.lower().replace(" ", "-")) for i in ("Toast", "Online", "Task", "Palette", "MediaStream", "PaintableTask"))
+        d = dict((i, "log." + i.lower().replace(" ", "-")) for i in ("Toast", "Online", "Task", "Palette", "MediaStream", "PaintableTask"))
         m = Menu(d)
-        f = get_variant(False)
         for i in d:
-            a = Gio.SimpleAction.new_stateful(i.lower().replace(" ", "-"), None, f)
+            a = Gio.SimpleAction.new_stateful(i.lower().replace(" ", "-"), None, get_variant(getattr(self, i.lower().replace(" ", "_"))))
             a.connect("notify::state", self.__class__.action_state_changed)
             self.add_action(a)
         header.pack_start(Button(t=Gtk.ToggleButton, bindings=[(self, "time", None, "active", SYNC_BIND)], tooltip_text="Time", icon_name="preferences-system-time"))
         header.pack_end(Button(t=Gtk.MenuButton, css_classes=("flat",), icon_name="open-menu", menu_model=m, tooltip_text="Options"))
-        header.pack_end(Button(callback=self.__class__.clear_all, tooltip_text="Clear All", icon_name="edit-clear-all", css_classes=("flat", "circular", "destructive-action",)))
+        header.pack_end(PopupDialogButton())
+        header.pack_end(Button(bindings=[(self.list, "n-items", None, "visible", DEFAULT_BIND, bool_bind)], callback=self.__class__.clear_all, tooltip_text="Clear All", icon_name="edit-clear-all", css_classes=("flat", "circular", "destructive-action",)))
         toolbar.add_top_bar(header)
         self.command = Gtk.TextView(valign=Gtk.Align.END)
         box.append(self.command)
@@ -5773,8 +5894,10 @@ class Log(Window):
                 n += 1
                 g = frame.f_globals
                 frame = frame.f_back
-            exec(e.get_widget().command.get_buffer().get_property("text"), g, g)
-            return True
+            self = PopupDialog.get_self(e.get_widget())
+            if self:
+                exec(self.command.get_buffer().get_property("text"), g, g)
+                return True
 
     @staticmethod
     def handle_error(*args):
@@ -5784,9 +5907,8 @@ class Log(Window):
 
     @staticmethod
     def clear_all(b):
-        self = b.get_root()
-        while self.box.get_first_child(): self.box.get_first_child().unparent()
-        self.empty = True
+        self = PopupDialog.get_self(b)
+        if self: self.list.replace()
 
     @staticmethod
     def add_error(text):
@@ -5889,6 +6011,7 @@ donut-chart-legend color { min-height: 18px; min-width: 18px; border-radius: 100
 preferencesgroup { border-spacing: 6px; }
 preferencesgroup > box.header { min-height: 34px; }
 
+row.action { padding: 9px 12px; min-height: 36px; }
 row.entry { padding: 0px 14px; min-height: 54px; }
 
 row.entry.has-title.focused overlay > text,
@@ -5913,7 +6036,7 @@ row.color button.color { border-radius: 100%; }
 
 row.spin spinbutton { border-spacing: 4px; }
 row.spin spinbutton text { padding: 0px 2px 0px 0px; min-width: 0px; }
-row.combo .suffixes > dropdown button { padding: 0px; background: none; font-weight: normal; }
+row.combo dropdown button { padding: 0px; background: none; font-weight: normal; }
 
 button.timed > widget { margin: 8px; }
 .log textview { margin: 6px; }
@@ -5960,4 +6083,6 @@ image.spinner { padding: 160px 80px; }
 .about .groups { padding: 0px 10px; border-spacing: 18px; }
 .about .app-version { margin: 10px 0px 18px 0px; }
 .about .description { padding: 4px 0px 0px 0px; }
+.shortcuts .navigation-box { margin-top: 10px; }
+.shortcuts .navigation-box .toggle { border-radius: 99px; padding: 3px 12px; }
 """.strip()
