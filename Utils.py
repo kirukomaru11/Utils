@@ -15,7 +15,7 @@ filterwarnings("ignore", category=gi.PyGIWarning)
 
 from gi.repository.Adw import NavigationPage, OverlaySplitView
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
-from gi.repository.Adw import Dialog, WrapBox, ClampLayout
+from gi.repository.Adw import Dialog, WrapBox
 from gi.repository.Adw import Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType
 from gi.repository.Adw import TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget
 from gi.repository.Adw import Carousel, Avatar
@@ -55,7 +55,9 @@ class Bin(Object, Gtk.Widget):
 
     @child.setter
     def child(self, value):
-        while self.get_first_child(): self.get_first_child().unparent()
+        child = self.get_first_child()
+        if child == value: return
+        if child: child.unparent()
         if value: value.set_parent(self)
 
     def __init__(self, **kwargs):
@@ -63,8 +65,8 @@ class Bin(Object, Gtk.Widget):
         self.set_layout_manager(Gtk.BinLayout())
 
     def do_dispose(self):
-        while self.get_first_child(): self.get_first_child().unparent()
-        super().do_dispose()
+        child = self.get_first_child()
+        if child: child.unparent()
 
 class Data(Object, GObject.Object):
     path = GObject.Property(type=str)
@@ -578,21 +580,49 @@ class MultiLayoutView(Bin):
         self.children[id] = widget
     def get_layout_by_name(self, name): return next((i for i in self.layouts if i.name == name), None)
 
-class ToolbarViewBox(Gtk.Box):
-    def do_snapshot(self, *args):
-        toolbar = self.get_ancestor(ToolbarView)
-        if toolbar and toolbar.get_mapped(): Task.invoke(toolbar.sync_bars)
-        return Gtk.Widget.do_snapshot(self, *args)
+class ToolbarViewLayout(Gtk.LayoutManager):
+    def measure_bar(self, bar, orientation, for_size):
+        if not bar: return 0, 0, -1, -1
+        minimum, natural, min_baseline, nat_baseline = bar.measure(orientation, for_size)
+        requested = bar.get_size_request()[1 if orientation == Gtk.Orientation.VERTICAL else 0]
+        return max(minimum, requested), max(natural, requested), min_baseline, nat_baseline
 
-class ToolbarView(Object, Gtk.Overlay):
+    def do_measure(self, widget, orientation, for_size):
+        content = widget.content
+        top = widget._top_revealer
+        bottom = widget._bottom_revealer
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            sizes = [i.measure(orientation, for_size) for i in (content, top, bottom) if i]
+            return max((i[0] for i in sizes), default=0), max((i[1] for i in sizes), default=0), -1, -1
+        cs = content.measure(orientation, for_size) if content else (0, 0, -1, -1)
+        ts = self.measure_bar(top, orientation, for_size)
+        bs = self.measure_bar(bottom, orientation, for_size)
+        minimum = cs[0] + (0 if widget.extend_content_to_top_edge else ts[0]) + (0 if widget.extend_content_to_bottom_edge else bs[0])
+        natural = cs[1] + (0 if widget.extend_content_to_top_edge else ts[1]) + (0 if widget.extend_content_to_bottom_edge else bs[1])
+        return minimum, natural, -1, -1
+
+    def do_allocate(self, widget, width, height, baseline):
+        content = widget.content
+        top = widget._top_revealer
+        bottom = widget._bottom_revealer
+        th = self.measure_bar(top, Gtk.Orientation.VERTICAL, width)[1] if top else 0
+        bh = self.measure_bar(bottom, Gtk.Orientation.VERTICAL, width)[1] if bottom else 0
+        y = 0 if widget.extend_content_to_top_edge else th
+        h = height - (0 if widget.extend_content_to_top_edge else th) - (0 if widget.extend_content_to_bottom_edge else bh)
+        if content: content.allocate(width, max(0, h), baseline, Gsk.Transform.new().translate(Graphene.Point().init(0, y)))
+        if top: top.allocate(width, th, -1, Gsk.Transform.new())
+        if bottom: bottom.allocate(width, bh, -1, Gsk.Transform.new().translate(Graphene.Point().init(0, height - bh)))
+
+class ToolbarView(Object, Gtk.Widget):
     @GObject.Property(type=Gtk.Widget)
-    def content(self): return self.get_child()
+    def content(self): return self._content
 
     @content.setter
     def content(self, value):
-        if self.get_child(): self.get_child().set_properties(margin_top=0, margin_bottom=0)
-        self.set_child(value)
-        if self.get_mapped(): self.sync_bars()
+        if self._content: self._content.unparent()
+        self._content = value
+        if value: value.set_parent(self)
+        self.queue_resize()
 
     top_bar = GObject.Property(type=Gtk.Box)
     bottom_bar = GObject.Property(type=Gtk.Box)
@@ -602,36 +632,40 @@ class ToolbarView(Object, Gtk.Overlay):
     extend_content_to_bottom_edge = GObject.Property(type=bool, default=False)
 
     def __init__(self, content=None, **kwargs):
-        kwargs.setdefault("overflow", Gtk.Overflow.HIDDEN)
         super().__init__(css_name="toolbarview", **kwargs)
+        self.set_overflow(Gtk.Overflow.HIDDEN)
+        self.set_layout_manager(ToolbarViewLayout())
+        self._content = None
+        self._top_revealer = None
+        self._bottom_revealer = None
+        if content:
+            self.content = content
         for i in ("top", "bottom"):
-            box = ToolbarViewBox(orientation=Gtk.Orientation.VERTICAL)
-            box.add_css_class("collapse-spacing")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["collapse-spacing"])
             setattr(self, f"{i}_bar", box)
             setattr(self, f"add_{i}_bar", box.append)
-            r = Gtk.Revealer(child=Gtk.WindowHandle(child=box), css_classes=[i + "-bar"], transition_type=getattr(Gtk.RevealerTransitionType, f"SLIDE_{'DOWN' if i == 'top' else 'UP'}"), valign=Gtk.Align.START if i == "top" else Gtk.Align.END)
-            self.bind_property(f"reveal-{i}-bars", r, "reveal-child", SYNC_BIND)
-            self.add_overlay(r)
-        for i in ("root", "parent", "extend_content_to_top_edge", "extend_content_to_bottom_edge"): self.connect(f"notify::{i.replace('_', '-')}", self.__class__.sync_bars)
-        self.connect("map", self.__class__.sync_bars)
-        self.content = content
+            r = Gtk.Revealer(child=box, css_classes=[i + "-bar"], transition_type=getattr(Gtk.RevealerTransitionType, f"SLIDE_{'DOWN' if i == 'top' else 'UP'}"), valign=Gtk.Align.START if i == "top" else Gtk.Align.END)
+            r.set_can_target(True)
+            setattr(self, f"_{i}_revealer", r)
+            self.bind_property(f"reveal-{i}-bars", r, "reveal-child", GObject.BindingFlags.SYNC_CREATE)
+            r.connect("notify::child-revealed", self.__class__.resize)
+            r.connect("notify::reveal-child", self.__class__.resize)
+            r.set_parent(self)
 
-    def do_snapshot(self, *args):
-        Gtk.Widget.do_snapshot(self, *args)
-        if self.get_mapped(): Task.invoke(self.sync_bars)
+        for i in ("reveal_top_bars", "reveal_bottom_bars", "extend_content_to_top_edge", "extend_content_to_bottom_edge"):
+            self.connect(f"notify::{i.replace('_', '-')}", self.__class__.resize)
 
-    def sync_bars(self, *_):
-        if not self.content: return
-        c = self.get_css_classes()
-        for i in ("top", "bottom"):
-            b = getattr(self, f"{i}_bar")
-            v = 0 if getattr(self, f"extend_content_to_{i}_edge") else min(b.get_ancestor(Gtk.Revealer).get_height(), b.get_height())
-            if v:
-                v += 6
-            u = f"undershoot-{i}"
-            if v and not u in c: self.add_css_class(u)
-            elif not v and u in c: self.remove_css_class(u)
-            if self.content.get_property(f"margin-{i}") != v: self.content.set_property(f"margin-{i}", v)
+    def resize(self, *_): self.queue_resize()
+
+    def do_snapshot(self, snapshot):
+        for child in (self.content, self._top_revealer, self._bottom_revealer):
+            if child: self.snapshot_child(child, snapshot)
+
+    def do_dispose(self):
+        while child := self.get_first_child(): child.unparent()
+        self._content = None
+        self._top_revealer = None
+        self._bottom_revealer = None
 
     def remove(self, v=None):
         if not v: return
@@ -639,10 +673,10 @@ class ToolbarView(Object, Gtk.Overlay):
             self.content = None
             return
         v.unparent()
-        self.sync_bars()
+        self.queue_resize()
 
-    def get_top_bars(self): return [i for i in self.top_bar]
-    def get_bottom_bars(self): return [i for i in self.bottom_bar]
+    def get_top_bars(self): return list(self.top_bar)
+    def get_bottom_bars(self): return list(self.bottom_bar)
 
 class Stack(Gtk.Stack):
     def add_titled_with_icon(self, child, name, title, icon):
@@ -748,18 +782,42 @@ class Spinner(Gtk.Image):
             cls._paintable = Gtk.IconPaintable.new_for_file(i.get_file(), 1, 1)
         return cls._paintable
 
+class ClampLayout(Gtk.LayoutManager):
+    def do_measure(self, widget, orientation, for_size):
+        child = widget.child
+        if not child: return 0, 0, -1, -1
+        if orientation != widget.orientation and for_size >= 0:
+            for_size = min(for_size, widget.maximum_size)
+        minimum, natural, min_baseline, nat_baseline = child.measure(orientation, for_size)
+        if orientation == widget.orientation:
+            minimum = min(minimum, widget.maximum_size)
+            natural = min(natural, widget.maximum_size)
+        return minimum, natural, min_baseline, nat_baseline
+
+    def do_allocate(self, widget, width, height, baseline):
+        child = widget.child
+        if not child: return
+        if widget.orientation == Gtk.Orientation.HORIZONTAL:
+            w = min(width, widget.maximum_size)
+            x = (width - w) // 2
+            child.allocate(w, height, baseline, Gsk.Transform.new().translate(Graphene.Point().init(x, 0)))
+        else:
+            h = min(height, widget.maximum_size)
+            y = (height - h) // 2
+            child.allocate(width, h, baseline, Gsk.Transform.new().translate(Graphene.Point().init(0, y)))
+
 class Clamp(Bin):
     maximum_size = GObject.Property(type=int, default=600)
-    tightening_threshold = GObject.Property(type=int, default=400)
     orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
-    def __init__(self, child=None, bind=True, **kwargs):
+    def __init__(self, child=None, **kwargs):
         kwargs.setdefault("css_name", "clamp")
-        Gtk.Widget.__init__(self, **kwargs)
-        l = ClampLayout(unit=LengthUnit.PX)
-        for i in ("maximum-size", "tightening-threshold", "orientation"): self.bind_property(i, l, i, DEFAULT_BIND)
-        if bind: self.bind_property("maximum-size", self, "tightening-threshold", DEFAULT_BIND)
-        self.set_layout_manager(l)
+        super().__init__(**kwargs)
+        self.set_layout_manager(ClampLayout())
+        self.connect("notify::maximum-size", self.__class__.resize)
+        self.connect("notify::orientation", self.__class__.resize)
         self.child = child
+
+    def resize(self, *_): self.queue_resize()
 
 class ListBinding:
     def __new__(cls, source, source_prop, target, target_prop, item="", convert=None):
@@ -5333,7 +5391,7 @@ class ToolbarFullscreen:
     @staticmethod
     def revealer_contains(e, p=None):
         r = e.get_widget()
-        if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes() or not r.get_child().get_child().get_first_child(): return
+        if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes() or not r.get_child().get_first_child(): return
         t = r.get_ancestor(ToolbarView)
         t.contains_pointer = v = e.get_property("contains-pointer")
         if not v and t.get_root().get_focus():
