@@ -13,7 +13,6 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import NavigationPage, OverlaySplitView
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 from gi.repository.Adw import Dialog, WrapBox
 from gi.repository.Adw import Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType
@@ -632,6 +631,7 @@ class ToolbarView(Object, Gtk.Widget):
     extend_content_to_bottom_edge = GObject.Property(type=bool, default=False)
 
     def __init__(self, content=None, **kwargs):
+        kwargs.setdefault("vexpand", True)
         super().__init__(css_name="toolbarview", **kwargs)
         self.set_overflow(Gtk.Overflow.HIDDEN)
         self.set_layout_manager(ToolbarViewLayout())
@@ -703,6 +703,70 @@ class NavigationView(Stack):
         self.set_visible_child(self.get_first_child())
         if getattr(self.get_page(child), "is_push", False): self.remove(child)
 
+class OverlaySplitView(Gtk.Overlay):
+    sidebar = GObject.Property(type=Gtk.Widget)
+    content = GObject.Property(type=Gtk.Widget)
+    collapsed = GObject.Property(type=bool, default=False)
+    show_sidebar = GObject.Property(type=bool, default=True)
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "overlay-split-view")
+        super().__init__(**kwargs)
+        self.set_child(Gtk.Paned(resize_start_child=False, shrink_end_child=False))
+        self.separator = self.get_child().get_first_child()
+        self.revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT, halign=Gtk.Align.START)
+        self.add_overlay(self.revealer)
+        self.bind_property("content", self.get_child(), "end-child", DEFAULT_BIND)
+        ListBinding(self, "collapsed", self, "css-classes")
+        ListBinding(self, "show-sidebar", self, "css-classes")
+        self.connect("notify::collapsed", self.__class__.collapsed_changed)
+        for i in ("sidebar", "show-sidebar"): self.connect(f"notify::{i}", self.__class__.do)
+        self.do()
+        e = Gtk.GestureClick(button=0)
+        e.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        e.set_propagation_limit(Gtk.PropagationLimit.NONE)
+        e.connect("pressed", self.__class__.on_click)
+        self.add_controller(e)
+
+    @staticmethod
+    def collapsed_changed(self, *_):
+        if self.collapsed: self.do()
+        else:
+            self.show_sidebar = True
+
+    @staticmethod
+    def on_click(e, n, x, y):
+        self = e.get_widget()
+        if not self.collapsed and self.show_sidebar: return
+        w = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if not self.sidebar or (w and not w.is_ancestor(self.sidebar)):
+            self.show_sidebar = False
+            return True
+
+    def do(self, *_):
+        if not self.sidebar:
+            self.revealer.set_child(None)
+            self.revealer.set_reveal_child(False)
+            self.get_child().set_start_child(None)
+            self.get_child().set_position(0)
+            self.separator.set_visible(False)
+            return
+        if self.collapsed:
+            if self.sidebar.get_parent() != self.revealer:
+                self.get_child().set_start_child(None)
+                self.revealer.set_child(self.sidebar)
+            self.revealer.set_property("width-request", 300 if self.show_sidebar else 0)
+            self.revealer.set_reveal_child(self.show_sidebar)
+            self.separator.set_visible(False)
+        else:
+            if self.sidebar.get_parent() != self.get_child():
+                self.revealer.set_child(None)
+                self.revealer.set_property("width-request", 0)
+                self.get_child().set_start_child(self.sidebar)
+            v = min(max(220, self.sidebar.get_preferred_size()[1].width), 300) if self.show_sidebar else 0
+            TimedAnimation(widget=self.get_child(), value_from=self.get_child().get_position(), value_to=v, duration=200, target=PropertyAnimationTarget.new(self.get_child(), "position")).play()
+            self.separator.set_visible(self.show_sidebar)
+
 class HeaderBar(Gtk.HeaderBar):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -725,7 +789,7 @@ class HeaderBar(Gtk.HeaderBar):
             self.back_button = Button(callback=self.__class__.go_back, tooltip_text="Back", icon_name="go-previous")
             self.binds.append(self.get_ancestor(NavigationView).bind_property("visible-child", self.back_button, "visible", DEFAULT_BIND, self.__class__.page_bind))
             self.get_first_child().get_child().get_first_child().prepend(self.back_button)
-        p = self.get_ancestor(NavigationPage) or self.get_ancestor(NavigationView) or self.get_ancestor(Dialog)
+        p = self.get_ancestor(NavigationView) or self.get_ancestor(Dialog)
         if not self.get_title_widget() and p:
             label = next((i for i in self.get_first_child().get_child() if isinstance(i, Gtk.Label)), None)
             if not label: return
@@ -5353,14 +5417,14 @@ class ToolbarFullscreen:
         w.connect("notify::root", self.__class__.root_changed)
         w.fullscreen = default
         w.contains_pointer = False
-        for i in w:
-            if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()):
-                i.connect("notify::reveal-child", self.__class__.reveal_child_changed)
-                i.connect("notify::child-revealed", self.__class__.child_revealed_changed)
-                i.set_property("height-request", 1)
-                e = Gtk.EventControllerMotion(propagation_limit=Gtk.PropagationLimit.NONE, propagation_phase=Gtk.PropagationPhase.CAPTURE)
-                e.connect("notify::contains-pointer", self.__class__.revealer_contains)
-                i.add_controller(e)
+        for i in (w.top_bar, w.bottom_bar):
+            i = i.get_parent()
+            i.connect("notify::reveal-child", self.__class__.reveal_child_changed)
+            i.connect("notify::child-revealed", self.__class__.child_revealed_changed)
+            i.set_property("height-request", 1)
+            e = Gtk.EventControllerMotion(propagation_limit=Gtk.PropagationLimit.NONE, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            e.connect("notify::contains-pointer", self.__class__.revealer_contains)
+            i.add_controller(e)
         if default: self.__class__.fu(w)
         else: self.__class__.un(w)
         Task.invoke(self.__class__.root_changed, w)
@@ -5401,16 +5465,14 @@ class ToolbarFullscreen:
     @staticmethod
     def fu(t):
         t.fullscreen = True
-        for i in t:
-            if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()): i.add_css_class("dark-blur-background")
+        for i in (t.top_bar, t.bottom_bar): i.get_parent().add_css_class("dark-blur-background")
         if t.get_root(): t.get_root().add_css_class("toolbar-fullscreen")
         t.set_properties(extend_content_to_bottom_edge=True, extend_content_to_top_edge=True, reveal_top_bars=False, reveal_bottom_bars=False)
 
     @staticmethod
     def un(t):
         t.fullscreen = False
-        for i in t:
-            if any(it in ("top-bar", "bottom-bar") for it in i.get_css_classes()): i.remove_css_class("dark-blur-background")
+        for i in (t.top_bar, t.bottom_bar): i.get_parent().remove_css_class("dark-blur-background")
         if t.get_root(): t.get_root().remove_css_class("toolbar-fullscreen")
         t.set_properties(extend_content_to_bottom_edge=False, extend_content_to_top_edge=False, reveal_top_bars=True, reveal_bottom_bars=True)
 
@@ -6228,4 +6290,12 @@ image.spinner { padding: 160px 80px; }
 .prompt windowhandle .title-3 { padding: 0px 10px; }
 
 stacksidebar row { padding: 3px 8px; }
+overlay-split-view > revealer > :only-child,
+overlay-split-view > paned > :last-child { transition: all 0.25s; }
+overlay-split-view paned > :first-child:not(separator):not(:only-child) { background-color: var(--sidebar-bg-color); }
+overlay-split-view.collapsed.show-sidebar > revealer > :only-child { background: var(--window-bg-color); box-shadow: 0px 0px 200px rgb(70, 70, 70); }
+@media (prefers-color-scheme: dark) {
+     overlay-split-view.collapsed.show-sidebar > revealer > :only-child { box-shadow: 0px 0px 180px rgb(10, 10, 10); }
+}
+overlay-split-view.collapsed.show-sidebar > paned > :last-child { filter: blur(4px); }
 """.strip()
