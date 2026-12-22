@@ -615,12 +615,12 @@ class ToolbarViewLayout(Gtk.LayoutManager):
 
 class ToolbarView(Object, Gtk.Widget):
     @GObject.Property(type=Gtk.Widget)
-    def content(self): return self._content
+    def content(self): return self._child
 
     @content.setter
     def content(self, value):
-        if self._content: self._content.unparent()
-        self._content = value
+        if self._child: self._child.unparent()
+        self._child = value
         if value: value.set_parent(self)
         self.queue_resize()
 
@@ -635,7 +635,7 @@ class ToolbarView(Object, Gtk.Widget):
         super().__init__(css_name="toolbarview", **kwargs)
         self.set_overflow(Gtk.Overflow.HIDDEN)
         self.set_layout_manager(ToolbarViewLayout())
-        self._content = None
+        self._child = None
         self._top_revealer = None
         self._bottom_revealer = None
         if content:
@@ -663,7 +663,7 @@ class ToolbarView(Object, Gtk.Widget):
 
     def do_dispose(self):
         while child := self.get_first_child(): child.unparent()
-        self._content = None
+        self._child = None
         self._top_revealer = None
         self._bottom_revealer = None
 
