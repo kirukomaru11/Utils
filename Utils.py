@@ -13,10 +13,8 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
+from gi.repository.Adw import Carousel, WrapBox, Avatar, Dialog
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
-from gi.repository.Adw import Dialog, WrapBox
-from gi.repository.Adw import TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget
-from gi.repository.Adw import Carousel, Avatar
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -108,6 +106,99 @@ class BreakpointBin(Bin):
             if matches and not active:
                 callback()
             item[5] = matches
+
+class TimedAnimation(Object, GObject.Object):
+    @GObject.Signal
+    def done(self): return
+    widget = GObject.Property(type=Gtk.Widget)
+    value_from = GObject.Property(type=float)
+    value_to = GObject.Property(type=float)
+    duration = GObject.Property(type=int)
+    easing = GObject.Property(type=object)
+    target = GObject.Property(type=object)
+    repeat_count = GObject.Property(type=int)
+    alternate = GObject.Property(type=bool, default=False)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._tick_id = 0
+        self._start_time = 0
+        self._elapsed = 0
+        self._running = False
+        self._paused = False
+
+    @classmethod
+    def new(cls, widget, value_from, value_to, duration, target): return cls(widget, value_from, value_to, duration, target)
+
+    def set_value(self, value):
+        if self.target: self.target(value)
+
+    def play(self):
+        self.reset()
+        self._running = True
+        self.set_value(self.value_from)
+        if self.duration <= 0:
+            self.skip()
+            return
+        self._start_time = self.widget.get_frame_clock().get_frame_time() if self.widget and self.widget.get_frame_clock() else 0
+        self._tick_id = self.widget.add_tick_callback(self._on_tick)
+
+    def pause(self):
+        if not self._running or self._paused: return
+        self._elapsed += self.widget.get_frame_clock().get_frame_time() - self._start_time
+        if self._tick_id:
+            self.widget.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        self._paused = True
+
+    def resume(self):
+        if not self._running or not self._paused: return
+        self._start_time = self.widget.get_frame_clock().get_frame_time()
+        self._tick_id = self.widget.add_tick_callback(self._on_tick)
+        self._paused = False
+
+    def reset(self):
+        if self._tick_id:
+            self.widget.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        self._running = False
+        self._paused = False
+        self._elapsed = 0
+        self.set_value(self.value_from)
+
+    def skip(self):
+        if self._tick_id:
+            self.widget.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+        reverse = self.alternate and self.repeat_count % 2 == 1
+        self.set_value(self.value_from if reverse else self.value_to)
+        self._running = False
+        self._paused = False
+        self._elapsed = 0
+        self.emit("done")
+
+    def _on_tick(self, widget, frame_clock):
+        elapsed = self._elapsed + frame_clock.get_frame_time() - self._start_time
+        duration = self.duration * 1000
+        cycle = int(elapsed // duration)
+        progress = (elapsed % duration) / duration
+        if self.repeat_count >= 0 and cycle > self.repeat_count:
+            reverse = self.alternate and self.repeat_count % 2 == 1
+            self.set_value(self.value_from if reverse else self.value_to)
+            self._tick_id = 0
+            self._running = False
+            self._paused = False
+            self._elapsed = 0
+            self.emit("done")
+            return GLib.SOURCE_REMOVE
+        if self.alternate and cycle % 2:
+            progress = 1 - progress
+        if self.easing:
+            progress = self.easing(progress)
+        else:
+            progress = 1 - (1 - progress) ** 3
+        self.set_value(self.value_from + (self.value_to - self.value_from) * progress)
+        return GLib.SOURCE_CONTINUE
 
 class Data(Object, GObject.Object):
     path = GObject.Property(type=str)
@@ -806,7 +897,8 @@ class OverlaySplitView(Gtk.Overlay):
                 self.revealer.set_property("width-request", 0)
                 self.get_child().set_start_child(self.sidebar)
             v = min(max(220, self.sidebar.get_preferred_size()[1].width), 300) if self.show_sidebar else 0
-            TimedAnimation(widget=self.get_child(), value_from=self.get_child().get_position(), value_to=v, duration=200, target=PropertyAnimationTarget.new(self.get_child(), "position")).play()
+            if self.get_mapped(): TimedAnimation(widget=self.get_child(), value_from=self.get_child().get_position(), value_to=v, duration=200, target=self.get_child().set_position).play()
+            else: self.get_child().set_position(v)
             self.separator.set_visible(self.show_sidebar)
 
 class HeaderBar(Gtk.HeaderBar):
@@ -2252,7 +2344,7 @@ class DonutChart(Object, Gtk.DrawingArea):
             segments = {}
         super().__init__(css_name="donut-chart", has_tooltip=True, **kwargs)
         self.segments = segments
-        self.animation = TimedAnimation(widget=self, value_from=0.0, value_to=1.0, duration=200, target=CallbackAnimationTarget.new(self.__class__.set_animation_progress, self))
+        self.animation = TimedAnimation(widget=self, value_from=0.0, value_to=1.0, duration=200, target=self.set_animation_progress)
         self.set_draw_func(self.__class__.do_draw_func)
         Window.controller_init(self)
         for i in ("segments", "colors", "tooltips"): self.connect(f"notify::{i}", self.__class__.try_queue_draw)
@@ -2361,8 +2453,7 @@ class DonutChart(Object, Gtk.DrawingArea):
         self.hovered = ""
         self.animation.play()
 
-    @staticmethod
-    def set_animation_progress(progress, self):
+    def set_animation_progress(self, progress):
         self.hover_values = [start + (end - start) * progress for start, end in zip(getattr(self, "hover_values", [0.0] * len(self.segments)), [1.0 if i == self.hovered else 0.0 for i in self.segments])]
         self.queue_draw()
 
@@ -2791,7 +2882,7 @@ class ActionRow(PreferencesRow):
     def activated(self): return self.do_activate()
 
     def __init__(self, **kwargs):
-        child = WrapBox(css_classes=["header"], valign=Gtk.Align.CENTER)
+        child = WrapBox(child_spacing=8, line_spacing=8, css_classes=["header"], valign=Gtk.Align.CENTER)
         self.add_suffix = child.append
         self.add_prefix = child.prepend
         self.remove = child.remove
@@ -3730,7 +3821,7 @@ class Picture(Object, Gtk.Widget, Gtk.Scrollable):
         e.connect("key-pressed", self.__class__.on_key_pressed)
         super().__init__(css_name=self.__class__.__name__.lower(), focusable=True, overflow=Gtk.Overflow.HIDDEN, hexpand=True, vexpand=True, **kwargs)
         for i in (e, motion, scroll, drag): self.add_controller(i)
-        self.animation = TimedAnimation(widget=self, duration=200, target=PropertyAnimationTarget.new(self, "zoom"))
+        self.animation = TimedAnimation(widget=self, duration=200, target=self.set_zoom)
         self.animation.connect("done", self.__class__.reset_mouse_target)
         for i in ("vadjustment", "hadjustment"): self.connect(f"notify::{i}", self.__class__.adjustment_changed)
 
@@ -5743,9 +5834,9 @@ def handle_scroll(content, v, s, page=True):
     if hasattr(content, "get_hadjustment") and hasattr(content, "get_vadjustment") and (s == 0 or Gdk.ModifierType.SHIFT_MASK in s) and v in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_a, Gdk.KEY_d, Gdk.KEY_w, Gdk.KEY_s, Gdk.KEY_A, Gdk.KEY_D, Gdk.KEY_W, Gdk.KEY_S):
         a = content.get_hadjustment() if v in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_a, Gdk.KEY_d, Gdk.KEY_A, Gdk.KEY_D) else content.get_vadjustment()
         if not hasattr(a, "anim"):
-            a.anim = TimedAnimation(widget=content, duration=200, target=NoneAnimationTarget())
+            a.anim = TimedAnimation(widget=content, duration=200)
         a.anim.set_duration(200)
-        a.anim.set_target(PropertyAnimationTarget.new(a, "value"))
+        a.anim.set_target(a.set_value)
         a.anim.set_value_from(a.get_value())
         va = a.get_page_increment() if page and Gdk.ModifierType.SHIFT_MASK in s else a.get_step_increment()
         a.anim.set_value_to((-va if v in (Gdk.KEY_Left, Gdk.KEY_Up, Gdk.KEY_a, Gdk.KEY_w, Gdk.KEY_A, Gdk.KEY_W) else va) + a.get_value())
