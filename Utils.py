@@ -15,7 +15,6 @@ filterwarnings("ignore", category=gi.PyGIWarning)
 
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 from gi.repository.Adw import Dialog, WrapBox
-from gi.repository.Adw import Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType
 from gi.repository.Adw import TimedAnimation, NoneAnimationTarget, PropertyAnimationTarget, CallbackAnimationTarget
 from gi.repository.Adw import Carousel, Avatar
 
@@ -28,11 +27,6 @@ if sys.platform == "linux" and GLib.getenv("TEST"):
 class classproperty:
     def __init__(self, f): self.f = f
     def __get__(self, obj, owner): return self.f(owner)
-
-class LengthUnit(GObject.GEnum):
-    PX = 0
-    PT = 1
-    SP = 2
 
 class Object:
     def __init_subclass__(cls, **kwargs):
@@ -66,6 +60,54 @@ class Bin(Object, Gtk.Widget):
     def do_dispose(self):
         child = self.get_first_child()
         if child: child.unparent()
+        self.child = None
+
+class BreakpointBinLayout(Gtk.LayoutManager):
+    def do_measure(self, widget, orientation, for_size):
+        child = widget.child
+        if not child: return 0, 0, -1, -1
+        return child.measure(orientation, for_size)
+
+    def do_allocate(self, widget, width, height, baseline):
+        widget.update_setters(width, height)
+        if widget.child: widget.child.allocate(width, height, baseline, Gsk.Transform.new())
+
+class BreakpointBin(Bin):
+    def __init__(self, child=None, **kwargs):
+        super().__init__(**kwargs)
+        self._setters = {}
+        self._callbacks = []
+        self.set_layout_manager(BreakpointBinLayout())
+        self.child = child
+
+    def add_setter(self, obj, prop, value, at_max_width=None, at_min_width=None, at_max_height=None, at_min_height=None):
+        prop = prop.replace("_", "-")
+        key = (id(obj), prop)
+        if key not in self._setters:
+            self._setters[key] = [obj, prop, obj.get_property(prop), []]
+        self._setters[key][3].append((value, at_max_width, at_min_width, at_max_height, at_min_height))
+        self.update_setters(self.get_width(), self.get_height())
+
+    def add_callback(self, callback, at_max_width=None, at_min_width=None, at_max_height=None, at_min_height=None):
+        self._callbacks.append([callback, at_max_width, at_min_width, at_max_height, at_min_height, False])
+        self.queue_allocate()
+
+    def update_setters(self, width, height):
+        for obj, prop, original, setters in self._setters.values():
+            value = original
+            for v, max_w, min_w, max_h, min_h in setters:
+                if max_w != None and width > max_w: continue
+                if min_w != None and width < min_w: continue
+                if max_h != None and height > max_h: continue
+                if min_h != None and height < min_h: continue
+                value = v
+            if obj.get_property(prop) != value: obj.set_property(prop, value)
+        for item in self._callbacks:
+            callback, max_w, min_w, max_h, min_h, active = item
+            matches = (max_w == None or width <= max_w) and (min_w == None or width >= min_w) and (max_h == None or height <= max_h) and (min_h == None or height >= min_h)
+            if matches and not active:
+                callback()
+            item[5] = matches
 
 class Data(Object, GObject.Object):
     path = GObject.Property(type=str)
@@ -948,16 +990,23 @@ class ToastOverlay(Gtk.Overlay):
         toast.set_reveal_child(True)
         if toast.timeout: GLib.timeout_add(toast.timeout * 1000, toast.dismiss)
 
-class WindowContent(ToastOverlay):
-    def __init__(self, **kwargs): super().__init__(**kwargs)
+class WindowContent(BreakpointBin):
+    def __init__(self, child=None, **kwargs):
+        super().__init__(child=ToastOverlay(child=child), **kwargs)
+        self.add_toast = self.get_child().add_toast
 
-class DialogContent(ToastOverlay):
-    def __init__(self, **kwargs): super().__init__(**kwargs)
+class DialogContent(BreakpointBin):
+    def __init__(self, child=None, **kwargs):
+        super().__init__(child=ToastOverlay(child=child), **kwargs)
+        self.add_toast = self.get_child().add_toast
 
 class Dialog(Object, Dialog):
     def __init__(self, child=None, **kwargs):
         super().__init__(child=DialogContent(child=child), **kwargs)
-        self.add_toast = self.get_property("child").add_toast
+        for i in ("toast", "setter", "callback"): setattr(self, f"add_{i}", getattr(self.get_property("child"), f"add_{i}"))
+
+    def get_child(self): return self.get_property("child").get_child().get_property("child")
+    def set_child(self, v): return self.get_property("child").get_child().set_property("child", v)
 
     def get_all():
         l = set()
@@ -1051,7 +1100,7 @@ class Window(Object, ApplicationWindow):
         if ApplicationWindow == Gtk.ApplicationWindow:
             self.bind_property("content", self, "child", DEFAULT_BIND)
             self.set_titlebar(Bin())
-        self.add_toast = self.get_property("content").add_toast
+        for i in ("toast", "setter", "callback"): setattr(self, f"add_{i}", getattr(self.get_property("content"), f"add_{i}"))
         if self.get_application():
             app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
             app = app.lower().strip("-")
@@ -1061,8 +1110,10 @@ class Window(Object, ApplicationWindow):
 
     if ApplicationWindow == Gtk.ApplicationWindow:
         content = GObject.Property(type=Gtk.Widget)
-        def add_breakpoint(*_): pass
         def get_visible_dialog(*_): return
+
+    def remove_small(self): self.remove_css_class("small")
+    def add_small(self): self.add_css_class("small")
 
     def add_actions(self, *actions):
         for i in actions:
@@ -1078,8 +1129,8 @@ class Window(Object, ApplicationWindow):
             if accels != "" and self.get_application(): self.get_application().set_accels_for_action(f"win.{name}", accels.split(" "))
             if callback: self.lookup_action(name).connect("notify::state", callback, self)
 
-    def get_content(self): return self.get_property("content").get_child()
-    def set_content(self, w): return self.get_property("content").set_child(w)
+    def get_content(self): return self.get_property("content").get_child().get_child()
+    def set_content(self, w): return self.get_property("content").get_child().set_child(w)
     def get_child(self): return self.get_content()
     def set_child(self, w): return self.set_content(w)
 
@@ -3534,7 +3585,9 @@ class InlineViewSwitcher(ToggleGroup):
         if type(v) == int: return pages.get_item(v).get_child()
         if not v: return 0
         for n in range(pages.get_n_items()):
-            if pages.get_item(n).get_child() == v: return n
+            if pages.get_item(n).get_child() == v:
+                Task.invoke(b.get_property("target").do)
+                return n
         return 0
 
     @staticmethod
