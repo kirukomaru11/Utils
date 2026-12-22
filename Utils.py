@@ -13,7 +13,7 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import NavigationView, NavigationPage, OverlaySplitView
+from gi.repository.Adw import NavigationPage, OverlaySplitView
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 from gi.repository.Adw import Dialog, WrapBox, ClampLayout
 from gi.repository.Adw import Breakpoint, BreakpointBin, BreakpointCondition, BreakpointConditionLengthType
@@ -650,6 +650,25 @@ class Stack(Gtk.Stack):
         page.set_property("icon-name", icon)
         return page
 
+class NavigationView(Stack):
+    def __init__(self, **kwargs):
+        kwargs.setdefault("interpolate_size", True)
+        kwargs.setdefault("transition_type", Gtk.StackTransitionType.OVER_LEFT_RIGHT)
+        super().__init__(**kwargs)
+
+    def add(self, child=None, title=None, name=None): return self.add_titled(child, name or title, title or name)
+
+    def push(self, child=None, title=None, name=None):
+        page = self.add_titled(child, name or title, title or name)
+        page.is_push = True
+        self.set_visible_child(child)
+        return page
+
+    def pop(self):
+        child = self.get_visible_child()
+        self.set_visible_child(self.get_first_child())
+        if getattr(self.get_page(child), "is_push", False): self.remove(child)
+
 class HeaderBar(Gtk.HeaderBar):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -670,19 +689,27 @@ class HeaderBar(Gtk.HeaderBar):
             self.get_first_child().get_child().get_last_child().append(self.controls)
         if self.get_ancestor(NavigationView):
             self.back_button = Button(callback=self.__class__.go_back, tooltip_text="Back", icon_name="go-previous")
-            self.binds.append(self.get_ancestor(NavigationView).bind_property("visible-page", self.back_button, "visible", DEFAULT_BIND, self.__class__.page_bind))
+            self.binds.append(self.get_ancestor(NavigationView).bind_property("visible-child", self.back_button, "visible", DEFAULT_BIND, self.__class__.page_bind))
             self.get_first_child().get_child().get_first_child().prepend(self.back_button)
-        p = self.get_ancestor(NavigationPage) or self.get_ancestor(Dialog)
+        p = self.get_ancestor(NavigationPage) or self.get_ancestor(NavigationView) or self.get_ancestor(Dialog)
         if not self.get_title_widget() and p:
             label = next((i for i in self.get_first_child().get_child() if isinstance(i, Gtk.Label)), None)
             if not label: return
-            self.binds.append(p.bind_property("title", label, "label", DEFAULT_BIND))
+            if isinstance(p, NavigationView): self.binds.append(p.bind_property("visible-child", label, "label", DEFAULT_BIND, self.__class__.navigation_bind))
+            else: self.binds.append(p.bind_property("title", label, "label", DEFAULT_BIND))
 
     @staticmethod
     def go_back(b): b.get_ancestor(NavigationView).pop()
 
     @staticmethod
-    def page_bind(b, v): return v and v != b.get_property("source").get_navigation_stack().get_item(0) and b.get_property("target").is_ancestor(v)
+    def navigation_bind(b, v):
+        page = b.get_property("source").get_page(v) if v else None
+        if page: return page.get_title() or page.get_name()
+
+    @staticmethod
+    def page_bind(b, v):
+        first = b.get_property("source").get_first_child()
+        return not (first and b.get_property("target").is_ancestor(first)) and v != first
 
 class StatusPage(Object, Gtk.Box):
     icon_name = GObject.Property(type=str)
@@ -1839,7 +1866,7 @@ class AboutDialog(PopupDialog):
         view = NavigationView()
         toolbar = ToolbarView(content=Gtk.ScrolledWindow(css_classes=["main-page"], child=box))
         super().__init__(content_height=570, content_width=360, content=view, window_kwargs={"hide_on_close": True}, **kwargs)
-        view.add(NavigationPage(child=toolbar, title="About"))
+        view.add(child=toolbar, title="About")
         self.add_css_class("about")
         header = HeaderBar(title_widget=Bin())
         header.pack_end(PopupDialogButton())
@@ -1872,14 +1899,14 @@ class AboutDialog(PopupDialog):
         toolbar = ToolbarView(content=StatusPage(icon_name="info-outline-symbolic", title="Empty"))
         header = HeaderBar()
         toolbar.add_top_bar(header)
-        view.add(NavigationPage(child=toolbar, title="What's New", tag="New"))
+        view.add(child=toolbar, title="What's New", name="New")
         l = Title(selectable=True, halign=Gtk.Align.FILL)
         self.bind_property("license-type", l, "label", DEFAULT_BIND, self.__class__.license_bind)
         l.bind_property("label", l, "visible", DEFAULT_BIND, bool_bind)
         toolbar = ToolbarView(content=l)
         header = HeaderBar()
         toolbar.add_top_bar(header)
-        view.add(NavigationPage(child=toolbar, title="Legal", tag="Legal"))
+        view.add(child=toolbar, title="Legal", name="Legal")
 
     @staticmethod
     def license_bind(b, v): return Gtk.License(v).name.replace("_", " ")
@@ -2672,7 +2699,7 @@ class PageRow(ActionRow):
     def do_activate(self):
         page = self.get_name() if self.get_name() != f"Utils+{self.__class__.__name__}" else self.get_title()
         view = self.get_ancestor(NavigationView)
-        if page and view: view.push_by_tag(page)
+        if page and view: view.set_visible_child_name(page)
 
 class LinkRow(ActionRow):
     link = GObject.Property(type=str)
