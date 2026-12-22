@@ -13,7 +13,7 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import Carousel, WrapBox, Avatar, Dialog
+from gi.repository.Adw import WrapBox, Avatar, Dialog
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
@@ -965,6 +965,8 @@ class StatusPage(Object, Gtk.Box):
 class Spinner(Gtk.Image):
     icon = "process-working-symbolic"
     def __init__(self, **kwargs):
+        kwargs.setdefault("hexpand", True)
+        kwargs.setdefault("vexpand", True)
         super().__init__(**kwargs)
         self.set_from_icon_name(self.__class__.icon)
         self.add_css_class("spinner")
@@ -2582,12 +2584,19 @@ class Masonry(Object, Gtk.ScrolledWindow):
     def __iter__(self):
         for i in self.children: yield i
 
-    def __init__(self, **kwargs):
+    def __init__(self, children=None, **kwargs):
         view = Gtk.Box(css_name="view", homogeneous=True)
         for _ in range(4): view.append(MasonryColumn())
-        super().__init__(css_name="masonry", focusable=True, hexpand=True, child=Gtk.Viewport(child=view, vscroll_policy=Gtk.ScrollablePolicy.NATURAL), hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_width=True, **kwargs)
-        self.children = []
+        kwargs.setdefault("css_name", "masonry")
+        kwargs.setdefault("focusable", True)
+        kwargs.setdefault("hexpand", True)
+        kwargs.setdefault("hscrollbar_policy", Gtk.PolicyType.NEVER)
+        kwargs.setdefault("propagate_natural_height", True)
+        kwargs.setdefault("propagate_natural_width", True)
+        super().__init__(child=Gtk.Viewport(child=view, vscroll_policy=Gtk.ScrollablePolicy.NATURAL), **kwargs)
+        self.children = children or []
         self.view = view
+        self.check_layout()
 
     def check_layout(self):
         if getattr(self, "repositioning", False): return
@@ -6406,9 +6415,6 @@ status-page { padding: 0px 10px; }
 status-page image.icon { padding-bottom: 10px; -gtk-icon-size: 128px; color: color-mix(in srgb, currentColor 55%, transparent); }
 status-page .description { padding-top: 14px; }
 
-media spinner,
-image.spinner { padding: 160px 80px; }
-
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -6420,6 +6426,9 @@ image.spinner { padding: 160px 80px; }
     -gtk-icon-transform: rotate(360deg);
   }
 }
+
+media spinner,
+image.spinner { min-height: 400px; }
 
 .spinner,
 .spinner image { -gtk-icon-size: 70px; transform-origin: center; animation: spin-icon 1s linear infinite; }
