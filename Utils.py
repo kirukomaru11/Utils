@@ -13,7 +13,7 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import WrapBox, Avatar, Dialog
+from gi.repository.Adw import Avatar, Dialog
 from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
@@ -50,6 +50,7 @@ class Bin(Object, Gtk.Widget):
         if child == value: return
         if child: child.unparent()
         if value: value.set_parent(self)
+        self.queue_resize()
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -60,29 +61,25 @@ class Bin(Object, Gtk.Widget):
         if child: child.unparent()
         self.child = None
 
-class BreakpointBinLayout(Gtk.LayoutManager):
-    def do_measure(self, widget, orientation, for_size):
-        child = widget.child
-        if not child: return 0, 0, -1, -1
-        return child.measure(orientation, for_size)
-
-    def do_allocate(self, widget, width, height, baseline):
-        widget.update_setters(width, height)
-        if widget.child: widget.child.allocate(width, height, baseline, Gsk.Transform.new())
-
 class BreakpointBin(Bin):
     def __init__(self, child=None, **kwargs):
-        super().__init__(**kwargs)
+        Gtk.Widget.__init__(self, **kwargs)
         self._setters = {}
         self._callbacks = []
-        self.set_layout_manager(BreakpointBinLayout())
         self.child = child
+
+    def do_measure(self, orientation, for_size):
+        if not self.child: return 0, 0, -1, -1
+        return self.child.measure(orientation, for_size)
+
+    def do_size_allocate(self, width, height, baseline):
+        self.update_setters(width, height)
+        if self.child: self.child.allocate(width, height, baseline, Gsk.Transform.new())
 
     def add_setter(self, obj, prop, value, at_max_width=None, at_min_width=None, at_max_height=None, at_min_height=None):
         prop = prop.replace("_", "-")
         key = (id(obj), prop)
-        if key not in self._setters:
-            self._setters[key] = [obj, prop, obj.get_property(prop), []]
+        if key not in self._setters: self._setters[key] = [obj, prop, obj.get_property(prop), []]
         self._setters[key][3].append((value, at_max_width, at_min_width, at_max_height, at_min_height))
         self.update_setters(self.get_width(), self.get_height())
 
@@ -94,18 +91,315 @@ class BreakpointBin(Bin):
         for obj, prop, original, setters in self._setters.values():
             value = original
             for v, max_w, min_w, max_h, min_h in setters:
-                if max_w != None and width > max_w: continue
-                if min_w != None and width < min_w: continue
-                if max_h != None and height > max_h: continue
-                if min_h != None and height < min_h: continue
+                if max_w is not None and width > max_w: continue
+                if min_w is not None and width < min_w: continue
+                if max_h is not None and height > max_h: continue
+                if min_h is not None and height < min_h: continue
                 value = v
             if obj.get_property(prop) != value: obj.set_property(prop, value)
         for item in self._callbacks:
             callback, max_w, min_w, max_h, min_h, active = item
-            matches = (max_w == None or width <= max_w) and (min_w == None or width >= min_w) and (max_h == None or height <= max_h) and (min_h == None or height >= min_h)
-            if matches and not active:
-                callback()
+            matches = (max_w is None or width <= max_w) and (min_w is None or width >= min_w) and (max_h is None or height <= max_h) and (min_h is None or height >= min_h)
+            if matches and not active: callback()
             item[5] = matches
+
+class JustifyMode(GObject.GEnum):
+    NONE = 0
+    FILL = 1
+    SPREAD = 2
+
+class WrapPolicy(GObject.GEnum):
+    NATURAL = 0
+    MINIMUM = 1
+
+class WrapBox(Object, Gtk.Widget, Gtk.Orientable):
+    orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
+    align = GObject.Property(type=float, default=0.0, minimum=0.0, maximum=1.0)
+    child_spacing = GObject.Property(type=int, default=0, minimum=0)
+    justify = GObject.Property(type=JustifyMode, default=JustifyMode.NONE)
+    justify_last_line = GObject.Property(type=bool, default=False)
+    line_homogeneous = GObject.Property(type=bool, default=False)
+    line_spacing = GObject.Property(type=int, default=0, minimum=0)
+    natural_line_length = GObject.Property(type=int, default=-1)
+    wrap_policy = GObject.Property(type=WrapPolicy, default=WrapPolicy.NATURAL)
+    wrap_reverse = GObject.Property(type=bool, default=False)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._children = []
+        self._child_handlers = {}
+        self.set_css_name("wrap-box")
+        self.set_accessible_role(Gtk.AccessibleRole.GROUP)
+        for prop in ("orientation", "align", "child-spacing", "justify", "justify-last-line", "line-homogeneous", "line-spacing", "natural-line-length", "wrap-policy", "wrap-reverse"):
+            self.connect(f"notify::{prop}", self._layout_changed)
+
+    def _layout_changed(self, *args):
+        self.queue_resize()
+
+    def do_get_request_mode(self):
+        if self.orientation == Gtk.Orientation.HORIZONTAL:
+            return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+        return Gtk.SizeRequestMode.WIDTH_FOR_HEIGHT
+
+    def _update_expand(self):
+        self.set_hexpand(any(child.compute_expand(Gtk.Orientation.HORIZONTAL) for child in self._children if child.should_layout()))
+        self.set_vexpand(any(child.compute_expand(Gtk.Orientation.VERTICAL) for child in self._children if child.should_layout()))
+
+    def _child_notify(self, child, pspec):
+        self._update_expand()
+        self.queue_resize()
+
+    def _get_child_sizes(self, child, horizontal, for_size=-1):
+        orientation = Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL
+        minimum, natural, _, _ = child.measure(orientation, for_size)
+        return minimum, natural
+
+    def _children_in_order(self):
+        children = list(self._children)
+        if self.wrap_reverse:
+            children.reverse()
+        return children
+
+    def append(self, child):
+        self.insert_child_after(child, self._children[-1] if self._children else None)
+
+    def prepend(self, child):
+        self.insert_child_after(child, None)
+
+    def insert_child_after(self, child, sibling):
+        if not isinstance(child, Gtk.Widget):
+            raise TypeError("child must be a Gtk.Widget")
+        if child.get_parent() is not None:
+            raise ValueError("child already has a parent")
+        if sibling is not None and sibling not in self._children:
+            raise ValueError("sibling is not a child of this WrapBox")
+        index = 0 if sibling is None else self._children.index(sibling) + 1
+        self._children.insert(index, child)
+        child.set_parent(self)
+        handlers = [child.connect(f"notify::{prop}", self._child_notify) for prop in ("hexpand", "vexpand", "visible", "halign", "valign")]
+        self._child_handlers[child] = handlers
+        self._update_expand()
+        self.queue_resize()
+
+    def remove(self, child):
+        if child not in self._children:
+            return
+        self._children.remove(child)
+        for handler in self._child_handlers.pop(child, []):
+            if child.handler_is_connected(handler):
+                child.disconnect(handler)
+        child.unparent()
+        self._update_expand()
+        self.queue_resize()
+
+    def remove_all(self):
+        for child in self._children[:]:
+            self.remove(child)
+
+    def reorder_child_after(self, child, sibling):
+        if child not in self._children:
+            raise ValueError("child is not a child of this WrapBox")
+        if sibling is not None and sibling not in self._children:
+            raise ValueError("sibling is not a child of this WrapBox")
+        if child is sibling:
+            return
+        self._children.remove(child)
+        index = 0 if sibling is None else self._children.index(sibling) + 1
+        self._children.insert(index, child)
+        self.queue_resize()
+
+    def _make_lines(self, children, available, spacing, horizontal):
+        lines = []
+        line = []
+        line_min = 0
+        line_nat = 0
+        for child in children:
+            if not child.should_layout():
+                continue
+            minimum, natural = self._get_child_sizes(child, horizontal)
+            next_min = line_min + (spacing if line else 0) + minimum
+            next_nat = line_nat + (spacing if line else 0) + natural
+            limit = next_nat if self.wrap_policy == WrapPolicy.NATURAL else next_min
+            if line and limit > available:
+                lines.append(line)
+                line = []
+                line_min = 0
+                line_nat = 0
+            line.append(child)
+            line_min += (spacing if len(line) > 1 else 0) + minimum
+            line_nat += (spacing if len(line) > 1 else 0) + natural
+        if line:
+            lines.append(line)
+        return lines
+
+    def _get_line_metrics(self, line, horizontal, main_sizes=None):
+        metrics = []
+        for i, child in enumerate(line):
+            main_min, main_nat = self._get_child_sizes(child, horizontal)
+            main_size = main_sizes[i] if main_sizes is not None else main_nat
+            cross_min, cross_nat = self._get_child_sizes(child, not horizontal, main_size)
+            metrics.append((main_min, main_nat, cross_min, cross_nat))
+        return metrics
+
+    def _get_lines(self, children, available, horizontal):
+        lines = self._make_lines(children, available, self.child_spacing, horizontal)
+        return lines, [self._get_line_metrics(line, horizontal) for line in lines]
+
+    def do_measure(self, orientation, for_size):
+        horizontal = self.orientation == Gtk.Orientation.HORIZONTAL
+        main_axis = (orientation == Gtk.Orientation.HORIZONTAL) == horizontal
+        children = [child for child in self._children_in_order() if child.should_layout()]
+        if not children:
+            return 0, 0, -1, -1
+        if main_axis:
+            minimum = 0
+            natural = 0
+            for child in children:
+                child_min, child_nat = self._get_child_sizes(child, horizontal)
+                minimum = max(minimum, child_min)
+                natural += child_nat
+            natural += self.child_spacing * max(0, len(children) - 1)
+            if self.natural_line_length >= 0:
+                natural = min(natural, self.natural_line_length)
+            return minimum, natural, -1, -1
+        available = for_size if for_size >= 0 else self.natural_line_length
+        if available < 0:
+            available = sum(self._get_child_sizes(child, horizontal)[1] for child in children)
+            available += self.child_spacing * max(0, len(children) - 1)
+        lines = self._make_lines(children, available, self.child_spacing, horizontal)
+        line_sizes = []
+        for line in lines:
+            main_sizes = []
+            for child in line:
+                child_min, child_nat = self._get_child_sizes(child, horizontal)
+                main_sizes.append(child_nat if self.wrap_policy == WrapPolicy.NATURAL else min(child_nat, max(child_min, available)))
+            metrics = self._get_line_metrics(line, horizontal, main_sizes)
+            line_sizes.append((max(item[2] for item in metrics), max(item[3] for item in metrics)))
+        if self.line_homogeneous and line_sizes:
+            minimum = max(item[0] for item in line_sizes) * len(lines)
+            natural = max(item[1] for item in line_sizes) * len(lines)
+        else:
+            minimum = sum(item[0] for item in line_sizes)
+            natural = sum(item[1] for item in line_sizes)
+        spacing = self.line_spacing * max(0, len(lines) - 1)
+        return minimum + spacing, natural + spacing, -1, -1
+
+    def _allocate_widget(self, child, x, y, width, height):
+        width = max(0, width)
+        height = max(0, height)
+        child_width = width
+        child_height = height
+        if child.get_halign() != Gtk.Align.FILL:
+            _, natural = self._get_child_sizes(child, True, height)
+            child_width = min(width, natural)
+            if child.get_halign() == Gtk.Align.CENTER:
+                x += (width - child_width) // 2
+            elif child.get_halign() == Gtk.Align.END:
+                x += width - child_width
+        if child.get_valign() != Gtk.Align.FILL:
+            _, natural = self._get_child_sizes(child, False, width)
+            child_height = min(height, natural)
+            if child.get_valign() == Gtk.Align.CENTER:
+                y += (height - child_height) // 2
+            elif child.get_valign() == Gtk.Align.END:
+                y += height - child_height
+        point = Graphene.Point()
+        point.init(float(x), float(y))
+        transform = Gsk.Transform.new().translate(point)
+        child.allocate(child_width, child_height, -1, transform)
+
+    def do_size_allocate(self, width, height, baseline):
+        horizontal = self.orientation == Gtk.Orientation.HORIZONTAL
+        main_size = width if horizontal else height
+        cross_size = height if horizontal else width
+        children = [child for child in self._children_in_order() if child.should_layout()]
+        if not children:
+            return
+        lines = self._make_lines(children, main_size, self.child_spacing, horizontal)
+        line_sizes = []
+        line_metrics = []
+        for line in lines:
+            sizes = []
+            for child in line:
+                child_min, child_nat = self._get_child_sizes(child, horizontal)
+                sizes.append(child_nat if self.wrap_policy == WrapPolicy.NATURAL else min(child_nat, max(child_min, main_size)))
+            metrics = self._get_line_metrics(line, horizontal, sizes)
+            line_metrics.append(metrics)
+            line_sizes.append(max(item[3] for item in metrics))
+        if self.line_homogeneous and line_sizes:
+            line_sizes = [max(line_sizes)] * len(lines)
+        total_cross = sum(line_sizes) + self.line_spacing * max(0, len(lines) - 1)
+        remaining_cross = max(0, cross_size - total_cross)
+        cross_expand = [any(child.compute_expand(Gtk.Orientation.VERTICAL if horizontal else Gtk.Orientation.HORIZONTAL) for child in line) for line in lines]
+        cross_expand_count = sum(cross_expand)
+        cross_extras = [0] * len(lines)
+        if cross_expand_count:
+            extra = remaining_cross // cross_expand_count
+            remainder = remaining_cross % cross_expand_count
+            for i, expands in enumerate(cross_expand):
+                if expands:
+                    cross_extras[i] = extra
+                    if remainder:
+                        cross_extras[i] += 1
+                        remainder -= 1
+        cross_position = 0
+        for line_index, line in enumerate(lines):
+            metrics = line_metrics[line_index]
+            count = len(line)
+            sizes = [item[1] for item in metrics]
+            gaps = [self.child_spacing] * max(0, count - 1)
+            if self.wrap_policy == WrapPolicy.MINIMUM:
+                for i, child in enumerate(line):
+                    sizes[i] = min(sizes[i], max(metrics[i][0], main_size - sum(metrics[j][1] for j in range(count) if j != i) - sum(gaps)))
+            remaining = max(0, main_size - sum(sizes) - sum(gaps))
+            expand = [child.compute_expand(Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL) for child in line]
+            expand_count = sum(expand)
+            justify = self.justify
+            if line_index == len(lines) - 1 and not self.justify_last_line:
+                justify = JustifyMode.NONE
+            if expand_count:
+                extra = remaining // expand_count
+                remainder = remaining % expand_count
+                for i, expands in enumerate(expand):
+                    if expands:
+                        sizes[i] += extra
+                        if remainder:
+                            sizes[i] += 1
+                            remainder -= 1
+            elif justify == JustifyMode.FILL and count:
+                extra = remaining // count
+                remainder = remaining % count
+                for i in range(count):
+                    sizes[i] += extra
+                    if remainder:
+                        sizes[i] += 1
+                        remainder -= 1
+            elif justify == JustifyMode.SPREAD:
+                if count == 1:
+                    sizes[0] += remaining
+                elif gaps:
+                    extra = remaining // len(gaps)
+                    remainder = remaining % len(gaps)
+                    for i in range(len(gaps)):
+                        gaps[i] += extra
+                        if remainder:
+                            gaps[i] += 1
+                            remainder -= 1
+            used = sum(sizes) + sum(gaps)
+            offset = max(0, main_size - used)
+            if justify == JustifyMode.NONE:
+                offset = int(offset * self.align)
+            else:
+                offset = 0
+            line_cross = line_sizes[line_index] + cross_extras[line_index]
+            main_position = offset
+            for i, child in enumerate(line):
+                if horizontal: self._allocate_widget(child, main_position, cross_position, sizes[i], line_cross)
+                else: self._allocate_widget(child, cross_position, main_position, line_cross, sizes[i])
+                main_position += sizes[i]
+                if i < len(gaps):
+                    main_position += gaps[i]
+            cross_position += line_cross + self.line_spacing
 
 class TimedAnimation(Object, GObject.Object):
     @GObject.Signal
@@ -712,45 +1006,13 @@ class MultiLayoutView(Bin):
         self.children[id] = widget
     def get_layout_by_name(self, name): return next((i for i in self.layouts if i.name == name), None)
 
-class ToolbarViewLayout(Gtk.LayoutManager):
-    def measure_bar(self, bar, orientation, for_size):
-        if not bar: return 0, 0, -1, -1
-        minimum, natural, min_baseline, nat_baseline = bar.measure(orientation, for_size)
-        requested = bar.get_size_request()[1 if orientation == Gtk.Orientation.VERTICAL else 0]
-        return max(minimum, requested), max(natural, requested), min_baseline, nat_baseline
-
-    def do_measure(self, widget, orientation, for_size):
-        content = widget.content
-        top = widget._top_revealer
-        bottom = widget._bottom_revealer
-        if orientation == Gtk.Orientation.HORIZONTAL:
-            sizes = [i.measure(orientation, for_size) for i in (content, top, bottom) if i]
-            return max((i[0] for i in sizes), default=0), max((i[1] for i in sizes), default=0), -1, -1
-        cs = content.measure(orientation, for_size) if content else (0, 0, -1, -1)
-        ts = self.measure_bar(top, orientation, for_size)
-        bs = self.measure_bar(bottom, orientation, for_size)
-        minimum = cs[0] + (0 if widget.extend_content_to_top_edge else ts[0]) + (0 if widget.extend_content_to_bottom_edge else bs[0])
-        natural = cs[1] + (0 if widget.extend_content_to_top_edge else ts[1]) + (0 if widget.extend_content_to_bottom_edge else bs[1])
-        return minimum, natural, -1, -1
-
-    def do_allocate(self, widget, width, height, baseline):
-        content = widget.content
-        top = widget._top_revealer
-        bottom = widget._bottom_revealer
-        th = self.measure_bar(top, Gtk.Orientation.VERTICAL, width)[1] if top else 0
-        bh = self.measure_bar(bottom, Gtk.Orientation.VERTICAL, width)[1] if bottom else 0
-        y = 0 if widget.extend_content_to_top_edge else th
-        h = height - (0 if widget.extend_content_to_top_edge else th) - (0 if widget.extend_content_to_bottom_edge else bh)
-        if content: content.allocate(width, max(0, h), baseline, Gsk.Transform.new().translate(Graphene.Point().init(0, y)))
-        if top: top.allocate(width, th, -1, Gsk.Transform.new())
-        if bottom: bottom.allocate(width, bh, -1, Gsk.Transform.new().translate(Graphene.Point().init(0, height - bh)))
-
 class ToolbarView(Object, Gtk.Widget):
     @GObject.Property(type=Gtk.Widget)
     def content(self): return self._child
 
     @content.setter
     def content(self, value):
+        if self._child == value: return
         if self._child: self._child.unparent()
         self._child = value
         if value: value.set_parent(self)
@@ -765,14 +1027,13 @@ class ToolbarView(Object, Gtk.Widget):
 
     def __init__(self, content=None, **kwargs):
         kwargs.setdefault("vexpand", True)
-        super().__init__(css_name="toolbarview", **kwargs)
-        self.set_overflow(Gtk.Overflow.HIDDEN)
-        self.set_layout_manager(ToolbarViewLayout())
+        kwargs.setdefault("css_name", "toolbarview")
+        kwargs.setdefault("overflow", Gtk.Overflow.HIDDEN)
+        super().__init__(**kwargs)
         self._child = None
         self._top_revealer = None
         self._bottom_revealer = None
-        if content:
-            self.content = content
+        if content: self.content = content
         for i in ("top", "bottom"):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["collapse-spacing"])
             setattr(self, f"{i}_bar", box)
@@ -784,11 +1045,43 @@ class ToolbarView(Object, Gtk.Widget):
             r.connect("notify::child-revealed", self.__class__.resize)
             r.connect("notify::reveal-child", self.__class__.resize)
             r.set_parent(self)
-
         for i in ("reveal_top_bars", "reveal_bottom_bars", "extend_content_to_top_edge", "extend_content_to_bottom_edge"):
             self.connect(f"notify::{i.replace('_', '-')}", self.__class__.resize)
 
-    def resize(self, *_): self.queue_resize()
+    def resize(self, *_):
+        self.queue_resize()
+
+    def measure_bar(self, bar, orientation, for_size):
+        if not bar: return 0, 0, -1, -1
+        minimum, natural, min_baseline, nat_baseline = bar.measure(orientation, for_size)
+        requested = bar.get_size_request()[1 if orientation == Gtk.Orientation.VERTICAL else 0]
+        return max(minimum, requested), max(natural, requested), min_baseline, nat_baseline
+
+    def do_measure(self, orientation, for_size):
+        content = self.content
+        top = self._top_revealer
+        bottom = self._bottom_revealer
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            sizes = [i.measure(orientation, for_size) for i in (content, top, bottom) if i]
+            return max((i[0] for i in sizes), default=0), max((i[1] for i in sizes), default=0), -1, -1
+        cs = content.measure(orientation, for_size) if content else (0, 0, -1, -1)
+        ts = self.measure_bar(top, orientation, for_size)
+        bs = self.measure_bar(bottom, orientation, for_size)
+        minimum = cs[0] + (0 if self.extend_content_to_top_edge else ts[0]) + (0 if self.extend_content_to_bottom_edge else bs[0])
+        natural = cs[1] + (0 if self.extend_content_to_top_edge else ts[1]) + (0 if self.extend_content_to_bottom_edge else bs[1])
+        return minimum, natural, -1, -1
+
+    def do_size_allocate(self, width, height, baseline):
+        content = self.content
+        top = self._top_revealer
+        bottom = self._bottom_revealer
+        th = self.measure_bar(top, Gtk.Orientation.VERTICAL, width)[1] if top else 0
+        bh = self.measure_bar(bottom, Gtk.Orientation.VERTICAL, width)[1] if bottom else 0
+        y = 0 if self.extend_content_to_top_edge else th
+        h = height - (0 if self.extend_content_to_top_edge else th) - (0 if self.extend_content_to_bottom_edge else bh)
+        if content: content.allocate(width, max(0, h), baseline, Gsk.Transform.new().translate(Graphene.Point().init(0, y)))
+        if top: top.allocate(width, th, -1, Gsk.Transform.new())
+        if bottom: bottom.allocate(width, bh, -1, Gsk.Transform.new().translate(Graphene.Point().init(0, height - bh)))
 
     def do_snapshot(self, snapshot):
         for child in (self.content, self._top_revealer, self._bottom_revealer):
@@ -982,42 +1275,44 @@ class Spinner(Gtk.Image):
             cls._paintable = Gtk.IconPaintable.new_for_file(i.get_file(), 1, 1)
         return cls._paintable
 
-class ClampLayout(Gtk.LayoutManager):
-    def do_measure(self, widget, orientation, for_size):
-        child = widget.child
-        if not child: return 0, 0, -1, -1
-        if orientation != widget.orientation and for_size >= 0:
-            for_size = min(for_size, widget.maximum_size)
-        minimum, natural, min_baseline, nat_baseline = child.measure(orientation, for_size)
-        if orientation == widget.orientation:
-            minimum = min(minimum, widget.maximum_size)
-            natural = min(natural, widget.maximum_size)
-        return minimum, natural, min_baseline, nat_baseline
-
-    def do_allocate(self, widget, width, height, baseline):
-        child = widget.child
-        if not child: return
-        if widget.orientation == Gtk.Orientation.HORIZONTAL:
-            w = min(width, widget.maximum_size)
-            x = (width - w) // 2
-            child.allocate(w, height, baseline, Gsk.Transform.new().translate(Graphene.Point().init(x, 0)))
-        else:
-            h = min(height, widget.maximum_size)
-            y = (height - h) // 2
-            child.allocate(width, h, baseline, Gsk.Transform.new().translate(Graphene.Point().init(0, y)))
-
 class Clamp(Bin):
     maximum_size = GObject.Property(type=int, default=600)
     orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
+
     def __init__(self, child=None, **kwargs):
         kwargs.setdefault("css_name", "clamp")
-        super().__init__(**kwargs)
-        self.set_layout_manager(ClampLayout())
-        self.connect("notify::maximum-size", self.__class__.resize)
-        self.connect("notify::orientation", self.__class__.resize)
+        Gtk.Widget.__init__(self, **kwargs)
+        self.connect("notify::maximum-size", self.resize)
+        self.connect("notify::orientation", self.resize)
         self.child = child
 
     def resize(self, *_): self.queue_resize()
+
+    def do_measure(self, orientation, for_size):
+        child = self.child
+        if not child: return 0, 0, -1, -1
+        if orientation != self.orientation and for_size >= 0: for_size = min(for_size, self.maximum_size)
+        minimum, natural, min_baseline, nat_baseline = child.measure(orientation, for_size)
+        if orientation == self.orientation:
+            return min(minimum, self.maximum_size), min(natural, self.maximum_size), min_baseline, nat_baseline
+        return minimum, minimum, min_baseline, min_baseline
+
+    def do_size_allocate(self, width, height, baseline):
+        child = self.child
+        if not child: return
+        if self.orientation == Gtk.Orientation.HORIZONTAL:
+            w = min(width, self.maximum_size)
+            _, natural, _, _ = child.measure(Gtk.Orientation.VERTICAL, w)
+            h = height if child.get_vexpand() or child.get_valign() == Gtk.Align.FILL else min(height, natural)
+            x = (width - w) // 2
+            y = (height - h) // 2 if child.get_valign() == Gtk.Align.CENTER else height - h if child.get_valign() == Gtk.Align.END else 0
+        else:
+            h = min(height, self.maximum_size)
+            _, natural, _, _ = child.measure(Gtk.Orientation.HORIZONTAL, h)
+            w = width if child.get_hexpand() or child.get_halign() == Gtk.Align.FILL else min(width, natural)
+            x = (width - w) // 2 if child.get_halign() == Gtk.Align.CENTER else width - w if child.get_halign() == Gtk.Align.END else 0
+            y = (height - h) // 2
+        child.allocate(w, h, baseline, Gsk.Transform.new().translate(Graphene.Point().init(x, y)))
 
 class ListBinding:
     def __new__(cls, source, source_prop, target, target_prop, item="", convert=None):
@@ -2001,7 +2296,9 @@ class PopupDialog(Object, GObject.Object):
                 self.dialog.get_parent().close()
                 self.dialog.unparent()
                 self.dialog.close()
-            self.dialog.present(a if a and a != self.window else Window.get_presentable())
+            root = a if a and a != self.window else Window.get_presentable()
+            self.dialog.present(root)
+            if root: root.present()
         self.doing = False
 
     def popout(self):
@@ -3309,7 +3606,7 @@ class TagRow(PreferencesRow):
     @staticmethod
     def prepare(e, x, y):
         w = e.get_widget().pick(x, y, Gtk.PickFlags.DEFAULT)
-        e.get_widget().tag = w = w.get_ancestor(e.get_widget().tag_class) if w else None
+        e.get_widget().tag = w = w.get_ancestor(e.get_widget().get_ancestor(TagRow).tag_class) if w else None
         if not w:
             e.set_actions(Gdk.DragAction.NONE)
             return None
@@ -3320,7 +3617,7 @@ class TagRow(PreferencesRow):
 
     @staticmethod
     def drag_begin(e, d):
-        if e.get_widget().tag: Gtk.DragIcon.get_for_drag(d).set_child(e.get_widget().tag_class(tag=e.get_widget().tag.tag, close=False, css_name="drag-tag"))
+        if e.get_widget().tag: Gtk.DragIcon.get_for_drag(d).set_child(e.get_widget().get_ancestor(TagRow).tag_class(tag=e.get_widget().tag.tag, close=False, css_name="drag-tag"))
 
     @staticmethod
     def drag_end(e, d=None, de=None):
@@ -3342,7 +3639,7 @@ class TagRow(PreferencesRow):
     def motion(e, x, y):
         if e.get_widget().tag:
             h = e.get_widget().pick(x, y, Gtk.PickFlags.DEFAULT)
-            h = h.get_ancestor(e.get_widget().tag_class) if h else None
+            h = h.get_ancestor(e.get_widget().get_ancestor(TagRow).tag_class) if h else None
             context_widget = e.get_widget().tag
             if h and h != context_widget:
                 h = h.get_prev_sibling() or h
