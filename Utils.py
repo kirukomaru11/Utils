@@ -6724,12 +6724,11 @@ status-page .description { padding-top: 14px; }
   }
 }
 
-media spinner { min-height: 400px; }
-
 .spinner,
 .spinner image { -gtk-icon-size: 70px; transform-origin: center; animation: spin-icon 1s linear infinite; }
 .spinner image { transform: scale(0.7); }
 
+media .spinner { min-height: 400px; }
 row .spinner { -gtk-icon-size: 24px; }
 
 .about .main-page { margin-top: 12px; }
