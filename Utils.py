@@ -2274,7 +2274,7 @@ class PopupDialog(Object, GObject.Object):
 
     def reset_content(self):
         if self.window: self.window.set_content(None)
-        if self.dialog: self.dialog.get_property("child").set_property("child", None)
+        if self.dialog: self.dialog.set_child(None)
         if self.content and self.content.get_parent(): self.content.unparent()
 
     def close(self):
@@ -2291,7 +2291,7 @@ class PopupDialog(Object, GObject.Object):
         if self.content:
             if not self.dialog:
                 self.dialog = Dialog(**self.dialog_kwargs)
-            if not self.dialog.get_property("child").get_property("child") == self.content: self.dialog.get_property("child").set_property("child", self.content)
+            self.dialog.set_child(self.content)
             if self.dialog.get_parent() and hasattr(self.dialog.get_parent(), "close"):
                 self.dialog.get_parent().close()
                 self.dialog.unparent()
