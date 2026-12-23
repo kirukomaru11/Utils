@@ -13,8 +13,8 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import Avatar, Dialog
-from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabButton, TabBar
+from gi.repository.Adw import Dialog
+from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabBar
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -4847,6 +4847,74 @@ class MediaControls(Object, Gtk.Box):
     @staticmethod
     def duration_bind(b, v): return v > 0
 
+class Avatar(Bin):
+    custom_image = GObject.Property(type=Gdk.Paintable)
+    icon_name = GObject.Property(type=str)
+    show_initials = GObject.Property(type=bool, default=True)
+    size = GObject.Property(type=int, default=-1)
+    text = GObject.Property(type=str)
+    spinner = GObject.Property(type=bool, default=False)
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", self.__class__.__name__.lower())
+        kwargs.setdefault("overflow", Gtk.Overflow.HIDDEN)
+        super().__init__(**kwargs)
+        self.label = Gtk.Label()
+        self.image = Gtk.Image()
+        self.bind_property("text", self.label, "label", DEFAULT_BIND, self.__class__.label_bind)
+        self.bind_property("size", self.label, "attributes", DEFAULT_BIND, self.__class__.attr_bind)
+        self.bind_property("size", self.image, "pixel-size", DEFAULT_BIND)
+        self.bind_property("size", self, "height-request", DEFAULT_BIND)
+        self.bind_property("size", self, "width-request", DEFAULT_BIND)
+        for i in ("spinner", "custom-image", "icon-name", "show-initials", "text"): self.connect(f"notify::{i}", self.__class__.do)
+        self.do()
+
+    def do(self, *_):
+        if getattr(self, "changing", False): return
+        n = ((str_hash(self.text) % 14 ) + 1) if self.text else 1
+        self.set_css_classes([i for i in self.get_css_classes() if not i.startswith("color")] + [f"color{n}"])
+        if self.spinner:
+            self.image.set_from_icon_name(Spinner.icon)
+            self.image.add_css_class("spinner")
+            self.set_child(self.image)
+            return
+        else: self.image.remove_css_class("spinner")
+        if self.custom_image:
+            source = self.custom_image
+            width = source.get_intrinsic_width()
+            height = source.get_intrinsic_height()
+            size = self.size * self.get_scale_factor()
+            if width > height:
+                scaled_height = float(size)
+                scaled_width = float(width) * scaled_height / float(height)
+            elif width < height:
+                scaled_width = float(size)
+                scaled_height = float(height) * scaled_width / float(width)
+            else:
+                scaled_width = scaled_height = float(size)
+            snapshot = Gtk.Snapshot.new()
+            snapshot.translate(Graphene.Point().init((size - scaled_width) / 2.0, (size - scaled_height) / 2.0))
+            if isinstance(source, Gdk.Texture):
+                filter_mode = Gsk.ScalingFilter.NEAREST if scaled_width > width or scaled_height > height else Gsk.ScalingFilter.TRILINEAR
+                snapshot.append_scaled_texture(source, filter_mode, Graphene.Rect().init(0, 0, scaled_width, scaled_height))
+            else:source.snapshot(snapshot, scaled_width, scaled_height)
+            paintable = snapshot.to_paintable(Graphene.Size().init(size, size))
+            self.image.set_from_paintable(paintable)
+            self.set_child(self.image)
+        elif self.show_initials and self.text: self.set_child(self.label)
+        else:
+            self.image.set_from_icon_name(self.icon_name if self.icon_name else "folder-user-symbolic")
+            self.set_child(self.image)
+
+    @staticmethod
+    def label_bind(b, v): return extract_initials_from_text(v) if v else ""
+
+    @staticmethod
+    def attr_bind(b, v):
+        attrs = Pango.AttrList.new()
+        attr = Pango.attr_size_new_absolute(round(v * 300))
+        attrs.insert(attr)
+        return attrs
+
 class Media(Object, Gtk.Overlay):
     avatar = GObject.Property(type=Avatar)
     picture = GObject.Property(type=Gtk.Widget)
@@ -4862,47 +4930,15 @@ class Media(Object, Gtk.Overlay):
         super().__init__(child=Gtk.GraphicsOffload(), **kwargs)
         self.should_controls = controls
         if avatar:
-            self.avatar = Avatar()
-            self.avatar.old_css = self.avatar.get_css_classes()
-            self.avatar.text = ""
-            self.avatar.connect("notify::text", self.__class__.avatar_text_changed)
-            self.avatar.connect("notify::css-classes", self.__class__.avatar_css_changed)
+            self.avatar = Avatar() if type(avatar) == bool else avatar
         elif zoom:
             self.picture = Picture()
             self.scrolled_window = Gtk.ScrolledWindow(child=self.picture)
         else:
             self.picture = Gtk.Picture()
         self.connect("notify::media-stream", self.__class__.update_child)
-        self.update_child()
-        if self.avatar: self.avatar.remove_css_class("spinner")
+        self.update_child(first=True)
         Window.controller_init(self)
-
-    @staticmethod
-    def avatar_text_changed(avatar, p):
-        if getattr(avatar, "changing", False): return
-        avatar.changing = True
-        if not "spinner" in avatar.get_css_classes():
-            avatar.text = avatar.get_property("text")
-        avatar.changing = False
-
-    @staticmethod
-    def avatar_css_changed(avatar, p):
-        if "spinner" in avatar.get_css_classes():
-            if not "spinner" in avatar.old_css:
-                avatar.icon_name = avatar.get_property("icon-name")
-                avatar.text = avatar.get_property("text")
-            avatar.changing = True
-            avatar.set_property("custom-image", None)
-            avatar.set_property("text", "")
-            avatar.set_property("icon-name", Spinner.icon)
-            avatar.changing = False
-        else:
-            avatar.changing = True
-            avatar.set_property("icon-name", "")
-            avatar.set_property("text", avatar.text)
-            avatar.set_property("custom-image", avatar.get_ancestor(Media).media_stream)
-            avatar.changing = False
-        avatar.old_css = avatar.get_css_classes()
 
     def get_paintable(self): return self.media_stream
     def set_paintable(self, v): setattr(self, "media_stream", v)
@@ -4935,13 +4971,15 @@ class Media(Object, Gtk.Overlay):
             s.append(f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}")
         Task.invoke(l.set_tooltip_text, " / ".join(s))
 
-    def update_child(self, *_):
-        if self.avatar: self.avatar.remove_css_class("spinner")
+    def update_child(self, *_, first=False):
         off = self.get_child()
         if not off: return
-        if not self.media_stream:
+        if self.media_stream:
             if self.avatar:
-                self.avatar.add_css_class("spinner")
+                self.avatar.spinner = False
+        else:
+            if self.avatar:
+                self.avatar.set_property("custom-image", self.media_stream)
                 off.set_child(self.avatar)
             else: off.set_child(Spinner())
             return
@@ -5808,6 +5846,72 @@ class Button:
             source.bind_property(b[1], b[2] if b[2] else button, b[3], b[4] if len(b) >= 5 and b[4] else DEFAULT_BIND, b[5] if len(b) >= 6 else None)
         return button
 
+def tab_button_clicked(b):
+    if not b.get_view().get_n_pages(): Tab.create(view=b.get_view())
+    b.get_view().get_ancestor(Stack).set_visible_child(b.get_view().get_parent())
+    b.get_view().get_parent().overview.set_open(not b.get_view().get_parent().overview.get_open())
+
+class TabButton(Bin):
+    @GObject.Property(type=GObject.Object)
+    def view(self): return getattr(self, "_view", None)
+
+    @view.setter
+    def view(self, value):
+        if getattr(self, "binding", None): self.binding.unbind()
+        self._view = value
+        if self.view:
+            self.binding = self.view.bind_property("n-pages", self.overview_button.get_child().get_last_child(), "label", DEFAULT_BIND, self.__class__.overview_label)
+            self.set_child(self.overview_button)
+        else:
+            self.binding = None
+            self.set_child(self.new_tab_button)
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "tabbutton")
+        kwargs.setdefault("valign", Gtk.Align.CENTER)
+        kwargs.setdefault("halign", Gtk.Align.CENTER)
+        self.new_tab_button = Button(css_classes=["flat"], icon_name="tab-new", tooltip_text="New Tab", callback=self.__class__.do_new)
+        overlay = Gtk.Overlay(child=Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
+        overlay.add_overlay(Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, css_classes=["numeric"]))
+        overlay.get_last_child().bind_property("label", overlay.get_child(), "icon-name", DEFAULT_BIND, self.__class__.icon_bind)
+        self.overview_button = Button(css_classes=["flat"], child=overlay, tooltip_text="View Open Tabs", callback=self.__class__.do_overview)
+        super().__init__(**kwargs)
+        self.view = self.view
+
+    @staticmethod
+    def icon_bind(b, v): return "adw-tab-counter-symbolic" if v else "adw-tab-overflow-symbolic"
+
+    @staticmethod
+    def overview_label(b, v): return str(v) if 99 >= v else ""
+
+    def get_overview(self, current=True):
+        overview = self.get_ancestor(TabOverview)
+        if not current:
+            while overview and overview.get_view() != self.view:
+                overview = overview.get_parent()
+                if overview:
+                    overview = overview.get_ancestor(TabOverview)
+        if overview and overview.get_view():
+            view = overview.get_view()
+            stack = view.get_ancestor(Stack)
+            if stack and not view.is_ancestor(stack.get_visible_child()):
+                if current:
+                    overview = overview.get_ancestor(TabOverview)
+                else: stack.set_visible_child(next((i for i in stack if view.is_ancestor(i)), None))
+        return overview
+
+    @staticmethod
+    def do_new(b):
+        self = b.get_ancestor(TabButton)
+        overview = self.get_overview()
+        if overview: overview.emit("create-tab")
+
+    @staticmethod
+    def do_overview(b):
+        self = b.get_ancestor(TabButton)
+        overview = self.get_overview(current=False)
+        if overview: overview.set_open(not overview.get_open())
+
 class Toast(Gtk.Revealer):
     timeout = GObject.Property(type=int, default=5)
     title = GObject.Property(type=str)
@@ -6341,6 +6445,23 @@ def format_duration(seconds=0):
     if not parts: return "0 seconds"
     return human_readable_join(parts)
 
+def extract_initials_from_text(text):
+    if not text: return None
+    text = text.upper().strip()
+    normalized = GLib.utf8_normalize(text, -1, GLib.NormalizeMode.DEFAULT_COMPOSE)
+    if normalized is None: return None
+    initials = normalized[0]
+    last_space = normalized.rfind(" ")
+    if last_space != -1 and last_space + 1 < len(normalized):
+        initials += normalized[last_space + 1]
+    return initials
+def str_hash(s):
+    h = 5381
+    for c in s.encode():
+        if c >= 128:
+            c -= 256
+        h = (h * 33 + c) & 0xffffffff
+    return h
 def get_enum(enum): return dict((i, getattr(enum, i)) for i in dir(enum) if i.isupper() and isinstance(getattr(enum, i), int))
 def list_to_str(s=[]): return "\n".join([i.strip() for i in s if i.strip()])
 def str_to_list(s=""): return [i.strip() for i in (s or "").split("\n") if i.strip()]
@@ -6728,8 +6849,9 @@ status-page .description { padding-top: 14px; }
 .spinner image { -gtk-icon-size: 70px; transform-origin: center; animation: spin-icon 1s linear infinite; }
 .spinner image { transform: scale(0.7); }
 
-media .spinner { min-height: 400px; }
-row .spinner { -gtk-icon-size: 24px; }
+media image.spinner { min-height: 400px; }
+media avatar image.spinner { transform: scale(0.4); min-height: 0px; }
+row image.spinner { -gtk-icon-size: 24px; }
 
 .about .main-page { margin-top: 12px; }
 .about .groups { padding: 0px 10px; border-spacing: 18px; }
