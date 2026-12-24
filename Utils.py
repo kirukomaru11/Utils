@@ -1039,6 +1039,7 @@ class ToolbarView(Object, Gtk.Widget):
             setattr(self, f"{i}_bar", box)
             setattr(self, f"add_{i}_bar", box.append)
             r = Gtk.Revealer(child=box, css_classes=[i + "-bar"], transition_type=getattr(Gtk.RevealerTransitionType, f"SLIDE_{'DOWN' if i == 'top' else 'UP'}"), valign=Gtk.Align.START if i == "top" else Gtk.Align.END)
+            box.set_valign(r.get_valign())
             r.set_can_target(True)
             setattr(self, f"_{i}_revealer", r)
             self.bind_property(f"reveal-{i}-bars", r, "reveal-child", GObject.BindingFlags.SYNC_CREATE)
@@ -1048,8 +1049,7 @@ class ToolbarView(Object, Gtk.Widget):
         for i in ("reveal_top_bars", "reveal_bottom_bars", "extend_content_to_top_edge", "extend_content_to_bottom_edge"):
             self.connect(f"notify::{i.replace('_', '-')}", self.__class__.resize)
 
-    def resize(self, *_):
-        self.queue_resize()
+    def resize(self, *_): self.queue_resize()
 
     def measure_bar(self, bar, orientation, for_size):
         if not bar: return 0, 0, -1, -1
@@ -1293,13 +1293,14 @@ class Clamp(Bin):
     def resize(self, *_): self.queue_resize()
 
     def do_measure(self, orientation, for_size):
-        child = self.child
-        if not child: return 0, 0, -1, -1
-        if orientation != self.orientation and for_size >= 0: for_size = min(for_size, self.maximum_size)
-        minimum, natural, min_baseline, nat_baseline = child.measure(orientation, for_size)
+        if not self.child: return 0, 0, -1, -1
+        if orientation == Gtk.Orientation.VERTICAL and self.orientation == Gtk.Orientation.HORIZONTAL and for_size < 0:
+            for_size = self.maximum_size
+        minimum, natural, min_baseline, nat_baseline = self.child.measure(orientation, for_size)
         if orientation == self.orientation:
-            return min(minimum, self.maximum_size), min(natural, self.maximum_size), min_baseline, nat_baseline
-        return minimum, minimum, min_baseline, min_baseline
+            minimum = min(minimum, self.maximum_size)
+            natural = min(natural, self.maximum_size)
+        return minimum, natural, min_baseline, nat_baseline
 
     def do_size_allocate(self, width, height, baseline):
         child = self.child
