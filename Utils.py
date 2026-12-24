@@ -1110,6 +1110,10 @@ class Stack(Gtk.Stack):
         page.set_property("icon-name", icon)
         return page
 
+    def get_visible_page(self):
+        child = self.get_visible_child()
+        if child: return self.get_page(child)
+
 class NavigationView(Stack):
     def __init__(self, **kwargs):
         kwargs.setdefault("interpolate_size", True)
@@ -3144,10 +3148,11 @@ class Prompt(PopupDialog):
 
 class EntryPrompt(Prompt):
     default_text = GObject.Property(type=str)
-    def __init__(self, callback=None, multiline=False, appearance=Prompt.SUGGESTED, password=False, **kwargs):
-        extra_child = PasswordRow(title="Password") if password else Gtk.TextView() if multiline else EntryRow()
-        if not multiline: extra_child.connect("activate", self.__class__.activate)
+    def __init__(self, callback=None, multiline=False, appearance=Prompt.SUGGESTED, password=False, uri=False, uri_multiple=True, **kwargs):
+        if uri: kwargs.setdefault("heading", "Open URIs")
+        extra_child = URIRow(multiple=uri_multiple) if uri else PasswordRow(title="Password") if password else EntryRow(single_line=not multiline)
         if isinstance(extra_child, PreferencesRow):
+            extra_child.connect("activate", self.__class__.activate)
             g = RowsGroup()
             g.add(extra_child)
             extra_child = g
@@ -3731,20 +3736,13 @@ class EntryRow(PreferencesRow):
     def apply(self): return
 
     def __init__(self, single_line=True, **kwargs):
-        overlay = Gtk.Overlay(hexpand=True)
-        if single_line:
-            child = overlay
-        else:
-            child = Gtk.ScrolledWindow(hexpand=True, propagate_natural_height=True, child=overlay)
-        box = Gtk.Box()
-        box.append(child)
-        super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=False, focusable=False, activatable=True, child=box, **kwargs)
+        super().__init__(overflow=Gtk.Overflow.HIDDEN, selectable=False, focusable=False, activatable=True, child=Gtk.Box(hexpand=True), **kwargs)
         self.add_css_class("entry")
         if single_line:
-            self.text_widget = Gtk.Text(valign=Gtk.Align.CENTER)
+            self.text_widget = Gtk.Text()
             self.set_position = self.text_widget.set_position
         else:
-            self.text_widget = Gtk.TextView(hexpand=True, valign=Gtk.Align.CENTER, vscroll_policy=Gtk.ScrollablePolicy.NATURAL, wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
+            self.text_widget = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         self.text_widget.set_css_classes([])
         self.placeholder = Gtk.Label(can_target=False, can_focus=False, focus_on_click=False, css_name="placeholder", valign=Gtk.Align.START, halign=Gtk.Align.START)
         self.placeholder.bind_property("label", self.placeholder, "visible", DEFAULT_BIND, bool_bind)
@@ -3755,12 +3753,12 @@ class EntryRow(PreferencesRow):
         self.button.connect("notify::has-focus", self.__class__.text_changed)
         self.bind_property("text", self.text_widget.get_buffer(), "text", SYNC_BIND)
         self.connect("notify::text", self.__class__.text_changed)
-        overlay.set_child(self.text_widget)
-        overlay.add_overlay(self.placeholder)
         self.apply_button = Button(focus_on_click=False, icon_name="adw-entry-apply", css_classes=["suggested-action", "circular", "apply-button"], callback=self.__class__.button_apply)
         self.apply_button.connect("notify::has-focus", self.__class__.text_changed)
         self.box = Gtk.Box(css_classes=["suffixes"], valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
-        box.append(self.box)
+        self.get_child().append(Gtk.Overlay(hexpand=True, child=self.text_widget, valign=Gtk.Align.CENTER))
+        self.get_child().get_first_child().add_overlay(self.placeholder)
+        self.get_child().append(self.box)
         for i in (self.apply_button, self.button): self.box.append(i)
         Task.invoke(self.__class__.text_changed, self, None)
 
@@ -6787,21 +6785,6 @@ preferencesgroup { border-spacing: 6px; }
 preferencesgroup > box.header { min-height: 34px; }
 
 row.action { padding: 9px 12px; min-height: 36px; }
-row.entry { padding: 0px 14px; min-height: 54px; }
-
-row.entry.has-title.focused overlay > text,
-row.entry.has-title.has-text overlay > text { margin-top: 16px; }
-row.entry.has-title.focused overlay > textview,
-row.entry.has-title.has-text overlay > textview { margin-top: 12px; }
-
-row.entry overlay > placeholder { transition: all 0.2s; margin: 18px 0px 0px 0px; opacity: var(--dim-opacity); }
-row.entry.has-text overlay > placeholder,
-row.entry.focused overlay > placeholder { margin: 12px 0px 0px 0px; font-size: 12px;  }
-
-row.entry .suffixes { border-spacing: 6px; }
-row.entry .suffixes button.flat { background: none; }
-
-row.entry box > scrolledwindow scrollbar { padding: 0px; }
 
 row.color colorbutton,
 row.color colorbutton > button > colorswatch,
@@ -6812,6 +6795,18 @@ row.color button.color { border-radius: 100%; }
 row.spin spinbutton { border-spacing: 4px; }
 row.spin spinbutton text { padding: 0px 2px 0px 0px; min-width: 0px; }
 row.combo dropdown button { padding: 0px; background: none; font-weight: normal; }
+
+row.entry { padding: 10px 14px; min-height: 34px; }
+row.entry placeholder { transition: all 0.2s; opacity: var(--dim-opacity); }
+row.entry textview { background: none; padding: 0px; border-radius: 0px; border: none; }
+row.entry.has-title.has-text textview,
+row.entry.has-title.focused textview { margin-top: 12px; }
+row.entry.has-title.has-text :not(textview) > text,
+row.entry.has-title.focused :not(textview) > text { margin-top: 14px; }
+row.entry.has-title.has-text placeholder,
+row.entry.has-title.focused placeholder { font-size: 12px;  }
+row.entry .suffixes { border-spacing: 6px; }
+row.entry .suffixes button.flat { background: none; }
 
 button.timed > widget { margin: 8px; }
 .log textview { margin: 6px; }
