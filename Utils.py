@@ -14,7 +14,7 @@ from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
 from gi.repository.Adw import Dialog
-from gi.repository.Adw import TabPage, TabOverview, TabView, TabViewShortcuts, TabBar
+from gi.repository.Adw import TabBar, TabOverview, TabViewShortcuts, TabPage, TabView
 
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
@@ -3598,7 +3598,7 @@ class TagRow(PreferencesRow):
         self = b.get_ancestor(TagRow)
         if not self: return
         if not self.prompt:
-            self.prompt = EntryPrompt(self.__class__.prompt_activate, heading=f"New {self.tag or self.title.rstrip('s')}")
+            self.prompt = EntryPrompt(callback=self.__class__.prompt_activate, heading=f"New {self.tag or self.title.rstrip('s')}")
             self.prompt.tagrow = self
         self.prompt.present(self.get_root())
         self.take_focus()
@@ -3656,7 +3656,7 @@ class TagRow(PreferencesRow):
 
     @staticmethod
     def prompt_activate(d):
-        d.tagrow.set_property("tags", d.tagrow.tags + [d.get_extra_child().get_text()])
+        d.tagrow.set_property("tags", d.tagrow.tags + [d.get_text()])
         d.close()
 
     @staticmethod
@@ -6047,6 +6047,9 @@ class Spawner:
         from codecs import getincrementaldecoder
         from subprocess import Popen, PIPE, DEVNULL
         if detach:
+            def detach():
+                from signal import signal, SIGHUP, SIG_IGN
+                return signal(SIGHUP, SIG_IGN)
             self.pid = Popen(command, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True).pid
             return
         if pty:
