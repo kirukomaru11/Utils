@@ -122,16 +122,15 @@ class WrapBox(Object, Gtk.Widget, Gtk.Orientable):
     wrap_reverse = GObject.Property(type=bool, default=False)
 
     def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "wrap-box")
         super().__init__(**kwargs)
         self._children = []
         self._child_handlers = {}
-        self.set_css_name("wrap-box")
         self.set_accessible_role(Gtk.AccessibleRole.GROUP)
-        for prop in ("orientation", "align", "child-spacing", "justify", "justify-last-line", "line-homogeneous", "line-spacing", "natural-line-length", "wrap-policy", "wrap-reverse"):
-            self.connect(f"notify::{prop}", self._layout_changed)
+        for prop in ("orientation", "align", "child-spacing", "justify", "justify-last-line", "line-homogeneous", "line-spacing", "natural-line-length", "wrap-policy", "wrap-reverse", "parent", "root"): self.connect(f"notify::{prop}", self._layout_changed)
+        Task.invoke(self.queue_resize)
 
-    def _layout_changed(self, *args):
-        self.queue_resize()
+    def _layout_changed(self, *args): self.queue_resize()
 
     def do_get_request_mode(self):
         if self.orientation == Gtk.Orientation.HORIZONTAL:
@@ -157,11 +156,9 @@ class WrapBox(Object, Gtk.Widget, Gtk.Orientable):
             children.reverse()
         return children
 
-    def append(self, child):
-        self.insert_child_after(child, self._children[-1] if self._children else None)
+    def append(self, child): self.insert_child_after(child, self._children[-1] if self._children else None)
 
-    def prepend(self, child):
-        self.insert_child_after(child, None)
+    def prepend(self, child): self.insert_child_after(child, None)
 
     def insert_child_after(self, child, sibling):
         if not isinstance(child, Gtk.Widget):
@@ -190,8 +187,7 @@ class WrapBox(Object, Gtk.Widget, Gtk.Orientable):
         self.queue_resize()
 
     def remove_all(self):
-        for child in self._children[:]:
-            self.remove(child)
+        for child in self._children[:]: self.remove(child)
 
     def reorder_child_after(self, child, sibling):
         if child not in self._children:
@@ -310,8 +306,7 @@ class WrapBox(Object, Gtk.Widget, Gtk.Orientable):
         main_size = width if horizontal else height
         cross_size = height if horizontal else width
         children = [child for child in self._children_in_order() if child.should_layout()]
-        if not children:
-            return
+        if not children: return
         lines = self._make_lines(children, main_size, self.child_spacing, horizontal)
         line_sizes = []
         line_metrics = []
@@ -1591,6 +1586,7 @@ class Dialog(Object, Gtk.Widget):
             self.close()
             Gtk.Window(default_width=self.content_width, default_height=self.content_height, titlebar=Bin(visible=False), child=self).present()
         self.grab_focus()
+        if self.content: self.child_focus(Gtk.DirectionType.DOWN)
         self.presenting = False
 
     def close(self):
@@ -3978,7 +3974,7 @@ class EntryRow(PreferencesRow):
         self.get_child().get_first_child().add_overlay(self.placeholder)
         self.get_child().append(self.box)
         for i in (self.apply_button, self.button): self.box.append(i)
-        Task.invoke(self.__class__.text_changed, self, None)
+        self.text_changed()
 
     def add_suffix(self, w): self.box.prepend(w)
 
@@ -3995,8 +3991,7 @@ class EntryRow(PreferencesRow):
         self = b.get_ancestor(EntryRow)
         if self: self.text_widget.grab_focus()
 
-    @staticmethod
-    def text_changed(self, b):
+    def text_changed(self, *_):
         self = self.get_ancestor(EntryRow)
         if not self: return
         (self.add_css_class if self.get_text() else self.remove_css_class)("has-text")
