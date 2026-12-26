@@ -1515,7 +1515,7 @@ class Dialog(Object, Gtk.Widget):
     def do_size_allocate(self, width, height, baseline):
         if not self.content: return
         compact = width < 380
-        child_width = min(width, self.content_width) if self.content_width > 0 else width
+        child_width = min(width, self.content_width) if self.content_width > 0 else min(width, self.content.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
         _, natural_height, _, _ = self.content.measure(Gtk.Orientation.VERTICAL, child_width)
         child_height = min(height, self.content_height) if self.content_height > 0 else min(height, natural_height)
         x = (width - child_width) // 2
