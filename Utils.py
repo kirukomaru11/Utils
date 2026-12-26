@@ -1557,7 +1557,7 @@ class Dialog(Object, Gtk.Widget):
     def do_tick(self, widget, frame_clock):
         if getattr(self, "_animation_start", None) is None: self._animation_start = frame_clock.get_frame_time()
         elapsed = (frame_clock.get_frame_time() - self._animation_start) / 1000
-        t = min(elapsed / (100 if self._animation_closing else 300), 1.0)
+        t = min(elapsed / (150 if self._animation_closing else 300), 1.0)
         progress = 1 - (1 - t) ** 3
         self._animation = 1 - progress if self._animation_closing else progress
         self.queue_draw()
@@ -1589,7 +1589,7 @@ class Dialog(Object, Gtk.Widget):
             root.add_dialog(self)
         else:
             self.close()
-            Window(content=self).present()
+            Gtk.Window(default_width=self.content_width, default_height=self.content_height, titlebar=Bin(visible=False), child=self).present()
         self.grab_focus()
         self.presenting = False
 
@@ -1604,9 +1604,10 @@ class Dialog(Object, Gtk.Widget):
 
     def get_all():
         l = set()
-        for i in Window.get_all():
-            for it in i.get_dialogs(): l.add(it)
-            if isinstance(i.get_content(), Dialog): l.add(i.get_content())
+        for i in Gtk.Window.list_toplevels():
+            if isinstance(i, Window):
+                for it in i.get_dialogs(): l.add(it)
+            elif isinstance(i.get_child(), Dialog): l.add(i.get_child())
         return list(l)
 
 class Window(Object, Gtk.ApplicationWindow):
