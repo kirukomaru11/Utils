@@ -13,9 +13,6 @@ import gi
 from warnings import filterwarnings
 filterwarnings("ignore", category=gi.PyGIWarning)
 
-from gi.repository.Adw import Dialog
-from gi.repository.Adw import TabBar, TabOverview, TabViewShortcuts, TabPage, TabView
-
 from gi.repository import Gtk, Gsk, Graphene, Gdk, Pango, Gio, GLib, GObject
 
 if sys.platform == "linux" and GLib.getenv("TEST"):
@@ -1088,7 +1085,7 @@ class ToolbarView(Object, Gtk.Widget):
             if child: self.snapshot_child(child, snapshot)
 
     def do_dispose(self):
-        while child := self.get_first_child(): child.unparent()
+        while self.get_first_child(): self.get_first_child().unparent()
         self._child = None
         self._top_revealer = None
         self._bottom_revealer = None
@@ -1210,12 +1207,6 @@ class HeaderBar(Gtk.HeaderBar):
         if getattr(self, "back_button", None): self.remove(self.back_button)
         if getattr(self, "controls", None): self.remove(self.controls)
         self.back_button = None
-        if getattr(self, "prev", False): self.set_show_title_buttons(True)
-        if self.get_ancestor(Dialog) and self.get_show_title_buttons():
-            self.prev = True
-            self.set_show_title_buttons(False)
-            self.controls = Gtk.WindowControls(side=Gtk.PackType.END, decoration_layout=":close")
-            self.get_first_child().get_child().get_last_child().append(self.controls)
         if self.get_ancestor(NavigationView):
             self.back_button = Button(callback=self.__class__.go_back, tooltip_text="Back", icon_name="go-previous")
             self.binds.append(self.get_ancestor(NavigationView).bind_property("visible-child", self.back_button, "visible", DEFAULT_BIND, self.__class__.page_bind))
@@ -1294,13 +1285,10 @@ class Clamp(Bin):
 
     def do_measure(self, orientation, for_size):
         if not self.child: return 0, 0, -1, -1
-        if orientation == Gtk.Orientation.VERTICAL and self.orientation == Gtk.Orientation.HORIZONTAL and for_size < 0:
-            for_size = self.maximum_size
-        minimum, natural, min_baseline, nat_baseline = self.child.measure(orientation, for_size)
-        if orientation == self.orientation:
-            minimum = min(minimum, self.maximum_size)
-            natural = min(natural, self.maximum_size)
-        return minimum, natural, min_baseline, nat_baseline
+        minimum, natural, min_baseline, nat_baseline = self.child.measure(self.orientation, for_size)
+        minimum, natural = min(minimum, self.maximum_size), min(natural, self.maximum_size)
+        if orientation == self.orientation: return minimum, natural, min_baseline, nat_baseline
+        else: return self.child.measure(orientation, natural)
 
     def do_size_allocate(self, width, height, baseline):
         child = self.child
@@ -1371,45 +1359,254 @@ class Title(Gtk.Label):
         self = b.get_property("source")
         return (GLib.markup_escape_text(v) if self.get_use_markup() else v) if v and len(v) > self.get_max_width_chars() else ""
 
-try:
-    from gi.repository.Adw import ApplicationWindow
-except:
-    ApplicationWindow = Gtk.ApplicationWindow
-
 class ToastOverlay(Gtk.Overlay):
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "toast-overlay")
+        super().__init__(**kwargs)
+
     def add_toast(self, toast):
-        self.add_overlay(toast)
+        for i in self:
+            if isinstance(i, Toast): i.set_reveal_child(False)
+        if not toast.get_parent(): self.add_overlay(toast)
         toast.set_transition_duration(250)
         toast.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
         toast.set_reveal_child(True)
         if toast.timeout: GLib.timeout_add(toast.timeout * 1000, toast.dismiss)
 
+class Toast(Gtk.Revealer):
+    timeout = GObject.Property(type=int, default=5)
+    title = GObject.Property(type=str)
+
+    @GObject.Signal
+    def dismissed(self):
+        self.set_transition_duration(150)
+        self.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
+        self.set_reveal_child(False)
+        GLib.timeout_add(300, self.finish)
+
+    def finish(self):
+        parent = self.get_parent()
+        self.unparent()
+        if parent:
+            toast = next(reversed([i for i in parent if isinstance(i, Toast)]), None)
+            if toast:
+                toast.set_transition_duration(50)
+                toast.set_reveal_child(True)
+
+    def __init__(self, title="", message=None, add=True, **kwargs):
+        title = str(title)
+        if message: print(message)
+        if Log.toast: print("Toast:", title)
+        box = Gtk.Box(css_name="toast")
+        l = Title(css_classes=["heading"])
+        box.append(Bin(halign=Gtk.Align.START, child=l))
+        kwargs.setdefault("valign", Gtk.Align.END)
+        kwargs.setdefault("halign", Gtk.Align.CENTER)
+        super().__init__(child=box, title=title, **kwargs)
+        self.bind_property("title", l, "label", DEFAULT_BIND)
+        box.append(Button(callback=self.__class__.dismiss, tooltip_text="Dismiss", icon_name="window-close", css_classes=["circular", "flat"]))
+        if add:
+            t = Window.get_presentable() or next(iter(Window.get_all()), None)
+            if t: t.add_toast(self)
+
+    def dismiss(b):
+        self = b if isinstance(b, Toast) else b.get_ancestor(Toast)
+        if self: self.emit("dismissed")
+
+class DialogOverlay(Gtk.Overlay):
+    def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "dialog-overlay")
+        super().__init__(**kwargs)
+
+    def get_dialogs(self): return [i for i in self if isinstance(i, Dialog)]
+
+    def remove(self, dialog):
+        self.remove_overlay(dialog)
+        child = self.get_child()
+        if child:
+            l = [i for i in self.get_dialogs() if i != dialog]
+            child.set_sensitive(not bool(l))
+
+    def add(self, dialog):
+        self.add_overlay(dialog)
+        child = self.get_child()
+        if child: child.set_sensitive(False)
+
 class WindowContent(BreakpointBin):
-    def __init__(self, child=None, **kwargs):
-        super().__init__(child=ToastOverlay(child=child), **kwargs)
-        self.add_toast = self.get_child().add_toast
+    content = GObject.Property(type=Gtk.Widget)
 
-class DialogContent(BreakpointBin):
     def __init__(self, child=None, **kwargs):
-        super().__init__(child=ToastOverlay(child=child), **kwargs)
-        self.add_toast = self.get_child().add_toast
+        dialog_overlay = DialogOverlay()
+        toast_overlay = ToastOverlay(child=dialog_overlay)
+        kwargs.setdefault("css_name", "window-content")
+        super().__init__(child=toast_overlay, **kwargs)
+        if child: self.content = child
+        self.bind_property("content", dialog_overlay, "child", SYNC_BIND)
+        self.add_toast = toast_overlay.add_toast
+        self.get_dialogs = dialog_overlay.get_dialogs
+        self.add_dialog = dialog_overlay.add
+        self.remove_dialog = dialog_overlay.remove
 
-class Dialog(Object, Dialog):
-    def __init__(self, child=None, **kwargs):
-        super().__init__(child=DialogContent(child=child), **kwargs)
-        for i in ("toast", "setter", "callback"): setattr(self, f"add_{i}", getattr(self.get_property("child"), f"add_{i}"))
+class Dialog(Object, Gtk.Widget):
+    content_height = GObject.Property(type=int, default=-1)
+    content_width = GObject.Property(type=int, default=-1)
+    title = GObject.Property(type=str)
 
-    def get_child(self): return self.get_property("child").get_child().get_property("child")
-    def set_child(self, v): return self.get_property("child").get_child().set_property("child", v)
+    @GObject.Signal
+    def closed(self): return
+
+    def __init__(self, content=None, **kwargs):
+        kwargs.setdefault("css_name", "dialog")
+        kwargs.setdefault("hexpand", True)
+        kwargs.setdefault("vexpand", True)
+        kwargs.setdefault("focusable", True)
+        Gtk.Widget.__init__(self, **kwargs)
+        e = Gtk.EventControllerKey()
+        e.connect("key-released", self.__class__._on_key_released)
+        self.add_controller(e)
+        e = Gtk.GestureClick(button=0)
+        e.connect("released", self.__class__._on_click)
+        self.add_controller(e)
+        self.connect("notify::parent", self.on_parent_changed)
+        self.content = content
+
+    @staticmethod
+    def _on_key_released(e, v, kc, s):
+        self = e.get_widget()
+        if v == Gdk.KEY_Escape: self.close()
+
+    @staticmethod
+    def _on_click(e, n, x, y):
+        self = e.get_widget()
+        if not isinstance(self.get_parent(), DialogOverlay): return
+        w = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if w == self:
+            self.close()
+            return True
+
+    @GObject.Property(type=Gtk.Widget)
+    def content(self): return getattr(self, "_content", None)
+
+    @content.setter
+    def content(self, value):
+        if getattr(self, "_content", None) == value: return
+        if getattr(self, "_content", None): self._content.unparent()
+        self._content = value
+        if value: value.set_parent(self)
+        self.queue_resize()
+
+    def on_parent_changed(self, widget, pspec):
+        if isinstance(self.get_parent(), DialogOverlay):
+            self._animation_closing = False
+            self.animate()
+
+    def do_measure(self, orientation, for_size):
+        if not self.content: return 0, 0, -1, -1
+        minimum, natural, min_baseline, nat_baseline = self.content.measure(orientation, for_size)
+        size = self.content_width if orientation == Gtk.Orientation.HORIZONTAL else self.content_height
+        if size > 0:
+            minimum = min(minimum, size)
+            natural = size
+        return minimum, natural, min_baseline, nat_baseline
+
+    def do_size_allocate(self, width, height, baseline):
+        if not self.content: return
+        compact = width < 380
+        child_width = min(width, self.content_width) if self.content_width > 0 else width
+        _, natural_height, _, _ = self.content.measure(Gtk.Orientation.VERTICAL, child_width)
+        child_height = min(height, self.content_height) if self.content_height > 0 else min(height, natural_height)
+        x = (width - child_width) // 2
+        y = height - child_height if compact else (height - child_height) // 2
+        self._content_x = x
+        self._content_y = y
+        self._content_width = child_width
+        self._content_height = child_height
+        transform = Gsk.Transform().translate(Graphene.Point().init(x, y))
+        self.content.allocate(child_width, child_height, baseline, transform)
+
+    def do_snapshot(self, snapshot):
+        width = self.get_width()
+        height = self.get_height()
+        animation = getattr(self, "_animation", 1.0)
+        scale = 0.85 + 0.15 * animation
+        snapshot.push_opacity(animation)
+        snapshot.render_background(self.get_style_context(), 0, 0, width, height)
+        snapshot.pop()
+        if not self.content: return
+        cx = self._content_x + self._content_width / 2
+        cy = self._content_y + self._content_height / 2
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(cx, cy))
+        snapshot.scale(scale, scale)
+        snapshot.translate(Graphene.Point().init(-cx, -cy))
+        snapshot.push_opacity(animation)
+        self.snapshot_child(self.content, snapshot)
+        snapshot.pop()
+        snapshot.restore()
+
+    def animate(self, closing=False):
+        self._animation_closing = closing
+        self._animation_start = None
+        if getattr(self, "_animation_tick", None): self.remove_tick_callback(self._animation_tick)
+        self._animation_tick = self.add_tick_callback(self.do_tick)
+        self.queue_draw()
+
+    def do_tick(self, widget, frame_clock):
+        if getattr(self, "_animation_start", None) is None: self._animation_start = frame_clock.get_frame_time()
+        elapsed = (frame_clock.get_frame_time() - self._animation_start) / 1000
+        t = min(elapsed / (100 if self._animation_closing else 300), 1.0)
+        progress = 1 - (1 - t) ** 3
+        self._animation = 1 - progress if self._animation_closing else progress
+        self.queue_draw()
+        if t >= 1:
+            self._animation_tick = None
+            if self._animation_closing: self.unparent()
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def unparent(self):
+        if isinstance(self.get_parent(), DialogOverlay): self.get_parent().remove(self)
+        elif self.get_parent():
+            self.get_root().close()
+            Gtk.Widget.unparent(self)
+
+    def do_dispose(self):
+        if self.content:
+            self.content.unparent()
+            self._content = None
+
+    def present(self, root=None):
+        self.presenting = True
+        self._animation_closing = False
+        if root:
+            if self.get_root() == root:
+                self.presenting = False
+                return root.present()
+            self.close()
+            root.add_dialog(self)
+        else:
+            self.close()
+            Window(content=self).present()
+        self.grab_focus()
+        self.presenting = False
+
+    def close(self):
+        if getattr(self, "_animation_closing", False): return
+        if isinstance(self.get_parent(), DialogOverlay):
+            self.animate(closing=True)
+            if not getattr(self, "presenting", False): self.emit("closed")
+            return
+        self.unparent()
+        if not getattr(self, "presenting", False): self.emit("closed")
 
     def get_all():
         l = set()
-        for i in Gtk.Window.list_toplevels():
-            if hasattr(i, "get_visible_dialog") and i.get_visible_dialog(): l.add(i.get_visible_dialog())
-            if hasattr(i, "get_child") and isinstance(i.get_child(), Dialog): l.add(i.get_child())
+        for i in Window.get_all():
+            for it in i.get_dialogs(): l.add(it)
+            if isinstance(i.get_content(), Dialog): l.add(i.get_content())
         return list(l)
 
-class Window(Object, ApplicationWindow):
+class Window(Object, Gtk.ApplicationWindow):
     @classproperty
     def current(cls, *_): return next((i for i in Gtk.Window.list_toplevels() if isinstance(i, cls)), None)
 
@@ -1421,6 +1618,8 @@ class Window(Object, ApplicationWindow):
         for i in reversed(Gtk.Window.list_toplevels()):
             if not isinstance(i, Window) or hasattr(i, "popup_dialog") or not i.get_visible() or not i.get_surface() or not i.get_css_name() == "window": continue
             return i
+
+    content = GObject.Property(type=Gtk.Widget)
 
     def controller_init(self, widget=None):
         widget = widget or (self if hasattr(self, "add_controller") else None)
@@ -1482,7 +1681,15 @@ class Window(Object, ApplicationWindow):
             widget.add_controller(e)
         if hasattr(self.__class__, "on_map"): widget.connect("map", self.__class__.on_map)
 
-    def __init__(self, content=None, **kwargs):
+    def dialog_close(self):
+        if getattr(getattr(self, "popup_dialog", None), "doing", False): return
+        d = self.get_visible_dialog()
+        if d:
+            d.close()
+            return True
+
+    def __init__(self, child=None, **kwargs):
+        kwargs.setdefault("content", child)
         kwargs.setdefault("application", App.default)
         kwargs.setdefault("title", App.default.about.get_application_name() if App.default and App.default.about else App.default.get_application_id().rsplit(".", 1)[-1] if App.default else self.__class__.__name__)
         kwargs.setdefault("css_name", "window")
@@ -1490,11 +1697,15 @@ class Window(Object, ApplicationWindow):
         kwargs.setdefault("width_request", 1)
         kwargs.setdefault("default_width", 100)
         kwargs.setdefault("default_height", 100)
-        super().__init__(content=WindowContent(child=content), **kwargs)
-        if ApplicationWindow == Gtk.ApplicationWindow:
-            self.bind_property("content", self, "child", DEFAULT_BIND)
-            self.set_titlebar(Bin())
-        for i in ("toast", "setter", "callback"): setattr(self, f"add_{i}", getattr(self.get_property("content"), f"add_{i}"))
+        super().__init__(child=WindowContent(), **kwargs)
+        self.connect("close-request", self.__class__.dialog_close)
+        self.set_titlebar(Bin(visible=False))
+        for i in ("toast", "setter", "callback"): setattr(self, f"add_{i}", getattr(self.get_property("child"), f"add_{i}"))
+        self.bind_property("content", self.get_property("child"), "content", SYNC_BIND)
+        self.add_dialog = self.get_property("child").add_dialog
+        self.get_dialogs = self.get_property("child").get_dialogs
+        self.get_child = self.get_content
+        self.set_child = self.set_content
         if self.get_application():
             app = "".join([("-" + i) if i.isupper() else i for i in self.get_application().get_application_id().rsplit(".", 1)[-1]])
             app = app.lower().strip("-")
@@ -1502,9 +1713,7 @@ class Window(Object, ApplicationWindow):
         self.add_css_class(self.__class__.__name__.lower())
         self.__class__.controller_init(self)
 
-    if ApplicationWindow == Gtk.ApplicationWindow:
-        content = GObject.Property(type=Gtk.Widget)
-        def get_visible_dialog(*_): return
+    def get_visible_dialog(self): return next(reversed(self.get_dialogs()), None)
 
     def remove_small(self): self.remove_css_class("small")
     def add_small(self): self.add_css_class("small")
@@ -1522,11 +1731,6 @@ class Window(Object, ApplicationWindow):
             self.add_action(Gio.SimpleAction.new_stateful(name, parameter, state))
             if accels != "" and self.get_application(): self.get_application().set_accels_for_action(f"win.{name}", accels.split(" "))
             if callback: self.lookup_action(name).connect("notify::state", callback, self)
-
-    def get_content(self): return self.get_property("content").get_child().get_child()
-    def set_content(self, w): return self.get_property("content").get_child().set_child(w)
-    def get_child(self): return self.get_content()
-    def set_child(self, w): return self.set_content(w)
 
     def get_widget_at_popover(self, popover=None, x=0, y=0):
         if not popover: return
@@ -1604,6 +1808,24 @@ class Window(Object, ApplicationWindow):
         if v == Gdk.KEY_space: self.on_click(self, x, y, signal, 1, mask)
         if Gdk.ModifierType.SHIFT_MASK in mask and v == Gdk.KEY_Return: self.on_click(self, x, y, signal, 2, mask)
 
+from gi.repository.Adw import TabBar, TabOverview, TabPage, TabView
+
+class TabViewShortcuts(GObject.GEnum):
+    NONE = 0
+    CONTROL_TAB = 1
+    CONTROL_SHIFT_TAB = 2
+    CONTROL_PAGE_UP = 4
+    CONTROL_PAGE_DOWN = 8
+    CONTROL_HOME = 16
+    CONTROL_END = 32
+    CONTROL_SHIFT_PAGE_UP = 64
+    CONTROL_SHIFT_PAGE_DOWN = 128
+    CONTROL_SHIFT_HOME = 256
+    CONTROL_SHIFT_END = 512
+    ALT_DIGITS = 1024
+    ALT_ZERO = 2048
+    ALL_SHORTCUTS = 4095
+
 class DataTabView(Bin):
     menu_model = GObject.Property(type=Gio.MenuModel)
     shortcuts = GObject.Property(type=TabViewShortcuts, default=TabViewShortcuts.NONE)
@@ -1619,7 +1841,7 @@ class DataTabView(Bin):
         view.connect("notify::selected-page", self.__class__.view_page_changed, self)
         super().__init__(child=view, **kwargs)
         self.bind_property("menu-model", view, "menu-model", DEFAULT_BIND)
-        view.bind_property("shortcuts", self, "shortcuts", SYNC_BIND)
+        view.bind_property("shortcuts", self, "shortcuts", SYNC_BIND, int_bind, int_bind)
 
     def remove_shortcuts(self, *args): self.get_child().remove_shortcuts(*args)
 
@@ -2267,19 +2489,19 @@ class PopupDialog(Object, GObject.Object):
         w, d = self.window, self.dialog
         self.window = self.dialog = None
         if d:
-            if d.get_mapped(): d.close()
+            d.close()
             d.popup_dialog = None
         if w:
-            if not w.get_surface(): w.present()
-            w.popup_dialog = None
-            w.close()
             w.set_application(None)
-            w.destroy()
+            if w.get_surface():
+                w.close()
+                w.destroy()
+            w.popup_dialog = None
         self.do_closed = self.doing = False
 
     def reset_content(self):
         if self.window: self.window.set_content(None)
-        if self.dialog: self.dialog.set_child(None)
+        if self.dialog: self.dialog.set_content(None)
         if self.content and self.content.get_parent(): self.content.unparent()
 
     def close(self):
@@ -2291,16 +2513,12 @@ class PopupDialog(Object, GObject.Object):
 
     def present(self, a=None):
         self.doing = True
-        if self.window and self.window.get_mapped(): self.window.set_visible(False)
+        if self.window: self.window.set_visible(False)
         self.reset_content()
         if self.content:
             if not self.dialog:
                 self.dialog = Dialog(**self.dialog_kwargs)
-            self.dialog.set_child(self.content)
-            if self.dialog.get_parent() and hasattr(self.dialog.get_parent(), "close"):
-                self.dialog.get_parent().close()
-                self.dialog.unparent()
-                self.dialog.close()
+            self.dialog.set_content(self.content)
             root = a if a and a != self.window else Window.get_presentable()
             self.dialog.present(root)
             if root: root.present()
@@ -2308,13 +2526,8 @@ class PopupDialog(Object, GObject.Object):
 
     def popout(self):
         self.doing = True
-        if self.dialog and self.dialog.get_mapped():
-            self.dialog.close()
-            if self.dialog.get_parent() and hasattr(self.dialog.get_parent(), "close"):
-                self.dialog.get_parent().close()
-                self.dialog.unparent()
-                self.dialog.close()
         self.reset_content()
+        if self.dialog: self.dialog.close()
         if self.content:
             if not self.window:
                 self.window = Window(**self.window_kwargs)
@@ -5152,8 +5365,7 @@ class App(Object, Gtk.Application):
             from gi.repository.Adw import StyleManager, init
             init()
             self.get_style_manager = StyleManager.get_default
-        except:
-            pass
+        except: pass
         try:
             if "no-portals" in (GLib.getenv("GDK_DEBUG") or "") or theme != Gtk.InterfaceColorScheme.DEFAULT:
                 Gtk.Settings.get_default().set_property("gtk-interface-color-scheme", theme)
@@ -5845,11 +6057,6 @@ class Button:
             source.bind_property(b[1], b[2] if b[2] else button, b[3], b[4] if len(b) >= 5 and b[4] else DEFAULT_BIND, b[5] if len(b) >= 6 else None)
         return button
 
-def tab_button_clicked(b):
-    if not b.get_view().get_n_pages(): Tab.create(view=b.get_view())
-    b.get_view().get_ancestor(Stack).set_visible_child(b.get_view().get_parent())
-    b.get_view().get_parent().overview.set_open(not b.get_view().get_parent().overview.get_open())
-
 class TabButton(Bin):
     @GObject.Property(type=GObject.Object)
     def view(self): return getattr(self, "_view", None)
@@ -5910,39 +6117,6 @@ class TabButton(Bin):
         self = b.get_ancestor(TabButton)
         overview = self.get_overview(current=False)
         if overview: overview.set_open(not overview.get_open())
-
-class Toast(Gtk.Revealer):
-    timeout = GObject.Property(type=int, default=5)
-    title = GObject.Property(type=str)
-
-    @GObject.Signal
-    def dismissed(self):
-        self.set_transition_duration(150)
-        self.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
-        self.set_reveal_child(False)
-        GLib.timeout_add(300, self.unparent)
-
-    def __init__(self, title="", message=None, add=True, **kwargs):
-        title = str(title)
-        if message: print(message)
-        if Log.toast: print("Toast:", title)
-        box = Gtk.Box(css_name="toast")
-        l = Title(css_classes=["heading"])
-        box.append(Bin(halign=Gtk.Align.START, child=l))
-        kwargs.setdefault("valign", Gtk.Align.END)
-        kwargs.setdefault("halign", Gtk.Align.CENTER)
-        super().__init__(child=box, title=title, **kwargs)
-        self.bind_property("title", l, "label", DEFAULT_BIND)
-        box.append(Button(callback=self.__class__.dismiss, tooltip_text="Dismiss", icon_name="window-close", css_classes=["circular", "flat"]))
-        if add:
-            t = Window.get_presentable() or next(iter(Window.get_all()), None) or next(iter(Dialog.get_all()), None)
-            if isinstance(t, Window) and isinstance(t.get_visible_dialog(), Dialog):
-                t = t.get_visible_dialog()
-            if t: t.add_toast(self)
-
-    def dismiss(b):
-        self = b if isinstance(b, Toast) else b.get_ancestor(Toast)
-        if self: self.emit("dismissed")
 
 class Progress:
     @staticmethod
@@ -6869,4 +7043,6 @@ overlay-split-view.collapsed.show-sidebar > revealer > :only-child { background:
      overlay-split-view.collapsed.show-sidebar > revealer > :only-child { box-shadow: 0px 0px 180px rgb(10, 10, 10); }
 }
 overlay-split-view.collapsed.show-sidebar > paned > :last-child { filter: blur(4px); }
+dialog > :first-child { background: var(--window-bg-color); border-radius: 15px; }
+dialog { background: alpha(black, 0.2); transition: all 0.3s; backdrop-filter: blur(4px); }
 """.strip()
