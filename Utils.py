@@ -1177,6 +1177,7 @@ class OverlaySplitView(Gtk.Overlay):
             self.get_child().set_start_child(None)
             self.get_child().set_position(0)
             self.separator.set_visible(False)
+            if self.content: self.content.set_sensitive(True)
             return
         if self.collapsed:
             if self.sidebar.get_parent() != self.revealer:
@@ -1184,8 +1185,10 @@ class OverlaySplitView(Gtk.Overlay):
                 self.revealer.set_child(self.sidebar)
             self.revealer.set_property("width-request", 300 if self.show_sidebar else 0)
             self.revealer.set_reveal_child(self.show_sidebar)
+            if self.content: self.content.set_sensitive(not self.show_sidebar)
             self.separator.set_visible(False)
         else:
+            if self.content: self.content.set_sensitive(True)
             if self.sidebar.get_parent() != self.get_child():
                 self.revealer.set_child(None)
                 self.revealer.set_property("width-request", 0)
@@ -7042,7 +7045,6 @@ overlay-split-view.collapsed.show-sidebar > revealer > :only-child { background:
 @media (prefers-color-scheme: dark) {
      overlay-split-view.collapsed.show-sidebar > revealer > :only-child { box-shadow: 0px 0px 180px rgb(10, 10, 10); }
 }
-overlay-split-view.collapsed.show-sidebar > paned > :last-child { filter: blur(4px); }
 dialog > :first-child { background: var(--window-bg-color); border-radius: 15px; }
-dialog { background: alpha(black, 0.2); transition: all 0.3s; backdrop-filter: blur(4px); }
+dialog { background: alpha(black, 0.2); transition: all 0.3s; }
 """.strip()
