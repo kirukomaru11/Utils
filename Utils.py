@@ -127,10 +127,8 @@ class WrapBox(Object, Gtk.Widget, Gtk.Orientable):
         self._children = []
         self._child_handlers = {}
         self.set_accessible_role(Gtk.AccessibleRole.GROUP)
-        for prop in ("orientation", "align", "child-spacing", "justify", "justify-last-line", "line-homogeneous", "line-spacing", "natural-line-length", "wrap-policy", "wrap-reverse", "parent", "root"): self.connect(f"notify::{prop}", self._layout_changed)
+        for prop in ("orientation", "align", "child-spacing", "justify", "justify-last-line", "line-homogeneous", "line-spacing", "natural-line-length", "wrap-policy", "wrap-reverse", "parent", "root"): self.connect(f"notify::{prop}", queue_resize)
         Task.invoke(self.queue_resize)
-
-    def _layout_changed(self, *args): self.queue_resize()
 
     def do_get_request_mode(self):
         if self.orientation == Gtk.Orientation.HORIZONTAL:
@@ -476,7 +474,7 @@ class TimedAnimation(Object, GObject.Object):
             self._paused = False
             self._elapsed = 0
             self.emit("done")
-            return GLib.SOURCE_REMOVE
+            return False
         if self.alternate and cycle % 2:
             progress = 1 - progress
         if self.easing:
@@ -484,7 +482,7 @@ class TimedAnimation(Object, GObject.Object):
         else:
             progress = 1 - (1 - progress) ** 3
         self.set_value(self.value_from + (self.value_to - self.value_from) * progress)
-        return GLib.SOURCE_CONTINUE
+        return True
 
 class Data(Object, GObject.Object):
     path = GObject.Property(type=str)
@@ -1035,13 +1033,10 @@ class ToolbarView(Object, Gtk.Widget):
             r.set_can_target(True)
             setattr(self, f"_{i}_revealer", r)
             self.bind_property(f"reveal-{i}-bars", r, "reveal-child", GObject.BindingFlags.SYNC_CREATE)
-            r.connect("notify::child-revealed", self.__class__.resize)
-            r.connect("notify::reveal-child", self.__class__.resize)
+            r.connect("notify::child-revealed", queue_resize)
+            r.connect("notify::reveal-child", queue_resize)
             r.set_parent(self)
-        for i in ("reveal_top_bars", "reveal_bottom_bars", "extend_content_to_top_edge", "extend_content_to_bottom_edge"):
-            self.connect(f"notify::{i.replace('_', '-')}", self.__class__.resize)
-
-    def resize(self, *_): self.queue_resize()
+        for i in ("reveal_top_bars", "reveal_bottom_bars", "extend_content_to_top_edge", "extend_content_to_bottom_edge"): self.connect(f"notify::{i.replace('_', '-')}", queue_resize)
 
     def measure_bar(self, bar, orientation, for_size):
         if not bar: return 0, 0, -1, -1
@@ -1275,11 +1270,9 @@ class Clamp(Bin):
     def __init__(self, child=None, **kwargs):
         kwargs.setdefault("css_name", "clamp")
         Gtk.Widget.__init__(self, **kwargs)
-        self.connect("notify::maximum-size", self.resize)
-        self.connect("notify::orientation", self.resize)
+        self.connect("notify::maximum-size", queue_resize)
+        self.connect("notify::orientation", queue_resize)
         self.child = child
-
-    def resize(self, *_): self.queue_resize()
 
     def do_measure(self, orientation, for_size):
         if not self.child: return 0, 0, -1, -1
@@ -1559,8 +1552,8 @@ class Dialog(Object, Gtk.Widget):
         if t >= 1:
             self._animation_tick = None
             if self._animation_closing: self.unparent()
-            return GLib.SOURCE_REMOVE
-        return GLib.SOURCE_CONTINUE
+            return False
+        return True
 
     def unparent(self):
         if isinstance(self.get_parent(), DialogOverlay): self.get_parent().remove(self)
@@ -1808,7 +1801,1191 @@ class Window(Object, Gtk.ApplicationWindow):
         if v == Gdk.KEY_space: self.on_click(self, x, y, signal, 1, mask)
         if Gdk.ModifierType.SHIFT_MASK in mask and v == Gdk.KEY_Return: self.on_click(self, x, y, signal, 2, mask)
 
-from gi.repository.Adw import TabBar, TabOverview, TabPage, TabView
+from gi.repository.Adw import TabOverview, TabPage, TabView
+
+class TabWidget(Object, Gtk.Overlay):
+    @staticmethod
+    def _toggle(widget, name, enabled):
+        if enabled: widget.add_css_class(name)
+        else: widget.remove_css_class(name)
+
+    @staticmethod
+    def close_clicked(b):
+        self = b.get_ancestor(TabWidget)
+        if self and self.page and self.bar.view: Task.invoke(self.bar.view.close_page, self.page)
+
+    def _set_tab_offset(self, value):
+        self._reorder_offset = value
+        if self.get_parent(): self.get_parent().queue_allocate()
+
+    @staticmethod
+    def _set_appearance_progress(self, progress):
+        self._appearance_progress = max(0.0, min(1.0, float(progress)))
+        self.set_opacity(self._appearance_progress)
+        if self.get_parent(): self.get_parent().queue_resize()
+
+    def __init__(self, bar, page, **kwargs):
+        kwargs.setdefault("css_name", "tab")
+        kwargs.setdefault("valign", Gtk.Align.START)
+        kwargs.setdefault("focusable", True)
+        kwargs.setdefault("child", Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, hexpand=True))
+        super().__init__(**kwargs)
+        self.bar, self.page = bar, page
+        self._reorder_offset = 0.0
+        self._appearance_progress = 1.0
+        self._animate_on_insert = False
+        self.icon = Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, css_classes=["tab-icon"])
+        self.label = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, xalign=.5, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, hexpand=True, css_classes=["tab-title"])
+        self.get_child().append(self.icon)
+        self.get_child().append(self.label)
+        self.add_overlay(Button(icon_name="window-close", halign=Gtk.Align.END, valign=Gtk.Align.CENTER, css_classes=["flat", "round", "tab-close-button"], callback=TabWidget.close_clicked))
+        self.set_measure_overlay(self.get_last_child(), False)
+        self.binds = [page.bind_property("title", self.label, "label", DEFAULT_BIND), page.bind_property("tooltip", self, "tooltip-text", DEFAULT_BIND)]
+        self._page_handlers = [page.connect(f"notify::{name}", self._page_changed) for name in ("icon", "loading", "pinned") if page.find_property(name)]
+        self._update()
+
+    def _page_changed(self, page, pspec):
+        self._update()
+        if pspec.name == "pinned" and self.bar.view and not self.bar._sync_frozen: self.bar._sync_order()
+
+    def _update(self):
+        self._update_icon()
+        self.label.set_visible(not self.page.get_pinned())
+        self._toggle(self, "loading", self.page.get_loading())
+        self._toggle(self, "pinned", self.page.get_pinned())
+
+    def _update_icon(self):
+        if not self.page: return
+        loading = self.page.get_loading()
+        self._toggle(self.icon, "spinner", loading)
+        if loading:
+            self.icon.set_from_icon_name(Spinner.icon)
+        else:
+            icon = self.page.get_icon() or self.bar.view and self.bar.view.get_default_icon()
+            if icon and "adw-tab-icon-missing-symbolic" in getattr(icon, "get_names", list)(): icon = None
+            if icon: self.icon.set_from_gicon(icon)
+            else: self.icon.clear()
+        self.icon.set_visible(bool(loading or icon))
+
+    def set_selected(self, selected):
+        self.unset_state_flags(Gtk.StateFlags.ACTIVE | Gtk.StateFlags.SELECTED)
+        if selected: self.set_state_flags(Gtk.StateFlags.SELECTED, False)
+
+    def unbind(self):
+        for binding in self.binds: binding.unbind()
+        for handler in self._page_handlers: self.page.disconnect(handler)
+        self.binds, self._page_handlers = [], []
+
+    def do_dispose(self):
+        self.unbind()
+        self.page = None
+        while self.get_first_child(): self.get_first_child().unparent()
+
+class TabBox(Object, Gtk.Widget, Gtk.Scrollable, Gtk.Orientable):
+    _dragging = None
+    view = GObject.Property(type=GObject.Object)
+    pinned = GObject.Property(type=bool, default=False)
+    expand_tabs = GObject.Property(type=bool, default=True)
+    orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
+    hadjustment = GObject.Property(type=Gtk.Adjustment)
+    vadjustment = GObject.Property(type=Gtk.Adjustment)
+    hscroll_policy = GObject.Property(type=Gtk.ScrollablePolicy, default=Gtk.ScrollablePolicy.MINIMUM)
+    vscroll_policy = GObject.Property(type=Gtk.ScrollablePolicy, default=Gtk.ScrollablePolicy.MINIMUM)
+    MIN_TAB_WIDTH = 150
+    MAX_TAB_WIDTH = 220
+    PINNED_TAB_WIDTH = 44
+    PREFERRED_TAB_WIDTH = 140
+    TAB_SPACING = 5
+    REORDER_ANIMATION_DURATION = 250
+    SCROLL_ANIMATION_DURATION = 200
+    VISIBILITY_ANIMATION_DURATION = 200
+    DND_THRESHOLD = 28
+    AUTOSCROLL_SPEED = 1.1
+
+    @staticmethod
+    def _page_position(view, page):
+        if view is None or page is None: return -1
+        return next((index for index in range(view.get_n_pages()) if view.get_nth_page(index) == page), -1)
+
+    @staticmethod
+    def _bezier(t, a, b): return 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3
+
+    @staticmethod
+    def _ease(value):
+        value = max(0.0, min(1.0, value))
+        low, high = 0.0, 1.0
+        for _ in range(22):
+            middle = (low + high) / 2
+            if TabBox._bezier(middle, .25, .25) < value: low = middle
+            else: high = middle
+        return TabBox._bezier((low + high) / 2, .1, 1.0)
+
+    @staticmethod
+    def _animation_easing(value): return TabBox._ease(1 - (1 - value) ** 3)
+
+    def _animate(self, start, end, duration, target, done=None, *args):
+        animation = TimedAnimation(widget=self, value_from=start, value_to=end, duration=duration, target=target, easing=TabBox._animation_easing)
+        if done: animation.connect("done", done, *args)
+        animation.play()
+        return animation
+
+    @staticmethod
+    def _stop_animation(animation):
+        if animation and animation._tick_id:
+            animation.widget.remove_tick_callback(animation._tick_id)
+            animation._tick_id = 0
+
+    @staticmethod
+    def _point(source, target, x, y):
+        success, point = source.compute_point(target, Graphene.Point().init(float(x), float(y)))
+        return (point.x, point.y) if success else (x, y)
+
+    @staticmethod
+    def _reparent(widget, parent):
+        if widget.get_parent() is parent: return
+        if widget.get_parent(): widget.unparent()
+        widget.set_parent(parent)
+
+    @staticmethod
+    def _snapshot_picture(tab, css_classes):
+        paintable = getattr(tab, "_drag_snapshot", None) or Gtk.WidgetPaintable.new(tab).get_current_image()
+        return Gtk.Picture(paintable=paintable, can_shrink=True, content_fit=Gtk.ContentFit.FILL, can_target=False, css_classes=css_classes)
+
+    def _clear_scroll_animation(self, *args):
+        self._scroll_animation = None
+
+    def __init__(self, bar=None, view=None, pinned=False, orientation=Gtk.Orientation.HORIZONTAL, expand_tabs=True, **kwargs):
+        kwargs.setdefault("css_name", "tabbox")
+        kwargs.setdefault("overflow", Gtk.Overflow.HIDDEN)
+        kwargs.setdefault("hexpand", True)
+        kwargs.setdefault("vexpand", True)
+        super().__init__(**kwargs)
+        self.bar, self.view, self.pinned, self.orientation, self.expand_tabs = bar, view, pinned, orientation, expand_tabs
+        self._tabs = []
+        self._positions, self._widths, self._animations, self._appearance_animations, self._closing, self._adjustment_handlers = {}, {}, {}, {}, {}, {}
+        self._slot_size = self.PREFERRED_TAB_WIDTH
+        self._content_size = self._autoscroll_tick_id = self._scroll_target = 0
+        self._configuring = self._autoscrolling = self._external_result = False
+        self._pressed_tab = self._drag_tab = self._reorder_placeholder = self._target_box = None
+        self._external_widget = self._external_drag = self._icon = self._picture = self._scroll_animation = self._pending_positions = None
+        self._preview = self._drop_placeholder = self._drop_source = self._drop_source_widget = None
+        self._drag_index = self._drop_index = -1
+        self._drag_pointer = self._drop_pointer = 0.0
+        gesture = Gtk.GestureDrag(button=Gdk.BUTTON_PRIMARY)
+        for signal, callback in (("drag-begin", self._gesture_drag_begin), ("drag-update", self._gesture_drag_update), ("drag-end", self._gesture_drag_end), ("cancel", self._gesture_drag_cancelled)):
+            gesture.connect(signal, callback)
+        self.add_controller(gesture)
+        self._drop_target = Gtk.DropTarget.new(GObject.TYPE_OBJECT, Gdk.DragAction.MOVE)
+        self._set_drop_page_type()
+        self._drop_target.set_preload(True)
+        for signal, callback in (("enter", self._drop_motion), ("motion", self._drop_motion), ("leave", self._drop_leave), ("drop", self._drop)):
+            self._drop_target.connect(signal, callback)
+        self.add_controller(self._drop_target)
+        self.connect("notify::hadjustment", self._adjustment_changed)
+        self.connect("notify::vadjustment", self._adjustment_changed)
+        self.connect("notify::orientation", queue_resize)
+        self.connect("map", self._animate_pending_insertions)
+        self._adjustment_changed()
+
+    @property
+    def _horizontal(self): return self.orientation == Gtk.Orientation.HORIZONTAL
+
+    def _axis(self, x, y): return x if self._horizontal else y
+
+    def _set_drop_page_type(self, page=None):
+        if not page and self.view and self.view.get_n_pages(): page = self.view.get_nth_page(0)
+        self._drop_target.set_gtypes([page.__gtype__ if page else GObject.TYPE_OBJECT])
+
+    def do_measure(self, orientation, for_size):
+        items = self._layout_items()
+        if orientation == self.orientation:
+            if not items: return 0, 0, -1, -1
+            spacing = self.TAB_SPACING * (len(items) + 1)
+            minimum = self._minimum_slot_size(items)
+            natural = minimum if self.pinned else max(minimum, self.PREFERRED_TAB_WIDTH)
+            return len(items) * minimum + spacing, len(items) * natural + spacing, -1, -1
+        sizes = [item.measure(orientation, for_size if for_size and for_size > 0 else -1)[:2] for item in items]
+        return max((size[0] for size in sizes), default=0), max((size[1] for size in sizes), default=0), -1, -1
+
+    def _layout_items(self):
+        items = list(self._tabs)
+        for item, index in sorted(self._closing.items(), key=return_ind_1):
+            if item.get_parent() == self and item not in items: items.insert(min(len(items), index), item)
+        if self._drag_tab in items and self._reorder_placeholder:
+            items.remove(self._drag_tab)
+            items.insert(max(0, min(len(items), self._drag_index)), self._reorder_placeholder)
+        if self._drop_placeholder:
+            if self._drop_source_widget in items: items.remove(self._drop_source_widget)
+            if self._drop_placeholder not in items: items.insert(max(0, min(len(items), self._drop_index)), self._drop_placeholder)
+        return items
+
+    def _axis_adjustment(self):
+        name = "hadjustment" if self._horizontal else "vadjustment"
+        if not getattr(self, name): setattr(self, name, Gtk.Adjustment())
+        return getattr(self, name)
+
+    def _tab_main_size(self, tab):
+        size = self._axis(tab.get_width(), tab.get_height()) or tab.measure(self.orientation, -1)[1]
+        return max(1, size or self._widths.get(tab, self._slot_size))
+
+    def _adjustment_changed(self, *_):
+        for name in ("hadjustment", "vadjustment"):
+            adjustment = getattr(self, name)
+            previous, handlers = self._adjustment_handlers.get(name, (None, []))
+            if previous is adjustment: continue
+            for handler in handlers: previous.disconnect(handler)
+            self._adjustment_handlers.pop(name, None)
+            if adjustment: self._adjustment_handlers[name] = (adjustment, [adjustment.connect(signal, self._adjustment_value_changed) for signal in ("value-changed", "changed")])
+        self.queue_allocate()
+
+    def _adjustment_value_changed(self, adjustment):
+        if self._configuring: return
+        if adjustment is self._axis_adjustment():
+            if self._drag_tab:
+                self._drag_pointer = self._drag_local_main + adjustment.get_value()
+                self._update_reorder_index(self._autoscrolling)
+            if self._preview:
+                self._drop_pointer = self._drop_local_main + adjustment.get_value()
+                self._update_drop_index(self._autoscrolling)
+        self.queue_allocate()
+
+    def _minimum_slot_size(self, items):
+        if self._drag_tab: items = [*items, self._drag_tab]
+        child = max((item.measure(self.orientation, -1)[0] for item in items if isinstance(item, TabWidget)), default=0)
+        return max(self.PINNED_TAB_WIDTH if self.pinned else self.MIN_TAB_WIDTH, child)
+
+    def _size_plan(self, items, main_size):
+        spacing = self.TAB_SPACING
+        progresses = [max(0.0, min(1.0, getattr(item, "_appearance_progress", 1.0))) for item in items]
+        total = sum(progresses)
+        if not items: return [], 0
+        if total <= .000001: return [-spacing] * len(items), spacing
+        minimum = self._minimum_slot_size(items)
+        if self.pinned: base = max(self.PINNED_TAB_WIDTH - spacing, minimum)
+        elif self.expand_tabs: base = max(minimum, int(max(0.0, main_size - (total + 1) * spacing) * max(progresses) / total + .999999))
+        else: base = max(minimum, min(self.MAX_TAB_WIDTH - spacing, max(minimum, self.PREFERRED_TAB_WIDTH)))
+        widths = [int((base + spacing) * progress) - spacing for progress in progresses]
+        return widths, sum(max(0, width + spacing) for width in widths) + spacing
+
+    def _planned_widths(self, items): return self._size_plan(items, self._axis(self.get_width(), self.get_height()))[0]
+
+    def _allocate_item(self, item, position, size, width, height, baseline):
+        width, height = (size, height) if self._horizontal else (width, size)
+        if isinstance(item, TabWidget):
+            width = max(width, item.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+            height = max(height, item.measure(Gtk.Orientation.VERTICAL, width)[0])
+            if item._appearance_progress < 1.0: item.set_opacity(item._appearance_progress)
+        point = Graphene.Point().init(float(self._axis(position, 0)), float(self._axis(0, position)))
+        item.allocate(width, height, baseline, Gsk.Transform.new().translate(point))
+
+    def do_size_allocate(self, width, height, baseline):
+        items = self._layout_items()
+        main_size, cross_size = (width, height) if self._horizontal else (height, width)
+        widths, self._content_size = self._size_plan(items, main_size)
+        self._slot_size = max(1, max((max(0, size) for size in widths), default=self.PREFERRED_TAB_WIDTH))
+        adjustment = self._axis_adjustment()
+        other = self.vadjustment if self._horizontal else self.hadjustment
+        self._configuring = True
+        adjustment.configure(adjustment.get_value(), 0, max(self._content_size, main_size), max(1, self._slot_size * .1), max(1, main_size * .9), main_size)
+        if other: other.configure(other.get_value(), 0, cross_size, 1, max(1, cross_size), cross_size)
+        self._configuring = False
+        value = adjustment.get_value()
+        self._positions, self._widths = {}, {}
+        start = self.TAB_SPACING
+        for item, size in zip(items, widths):
+            self._positions[item], self._widths[item] = start, max(0, size)
+            if item.get_parent() == self: self._allocate_item(item, start + getattr(item, "_reorder_offset", 0.0) - value, max(0, size), width, height, baseline)
+            start += max(0, size + self.TAB_SPACING)
+        if self._drag_tab and self._drag_tab.get_parent() == self:
+            self._allocate_item(self._drag_tab, self._drag_pointer - self._drag_offset - value, self._drag_width, width, height, baseline)
+        elif self._preview:
+            size = self._widths.get(self._drop_placeholder, self._slot_size)
+            self._allocate_item(self._preview, self._drop_pointer - self._drop_hotspot(self._preview) - value, size, width, height, baseline)
+        if self._preview: self._allocate_preview_source(width, height, baseline)
+
+    def _allocate_preview_source(self, width, height, baseline):
+        preview = self._preview
+        source = preview._source_tab
+        slot = int(self._slot_size)
+        target_width = max(1, self._axis(slot, width), source.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+        target_height = max(1, self._axis(height, slot), source.measure(Gtk.Orientation.VERTICAL, target_width)[0])
+        source.allocate(target_width, target_height, baseline, Gsk.Transform.new().translate(Graphene.Point().init(float(-target_width - 10000), 0.0)))
+        clock = self.get_frame_clock()
+        if (target_width, target_height) == preview._size or not clock: return
+        preview._size = (target_width, target_height)
+        if not preview._capture_id: preview._capture_id = clock.connect("after-paint", self._capture_preview, preview)
+
+    def _capture_preview(self, clock, preview):
+        clock.disconnect(preview._capture_id)
+        preview._capture_id = 0
+        if preview is self._preview: preview.set_paintable(Gtk.WidgetPaintable.new(preview._source_tab).get_current_image())
+
+    def _position_of(self, tab, index=0): return self._positions.get(tab, self.TAB_SPACING + index * (self._slot_size + self.TAB_SPACING)) + getattr(tab, "_reorder_offset", 0.0)
+
+    def _visual_positions(self):
+        positions = {tab: self._position_of(tab, index) for index, tab in enumerate(self._tabs)}
+        if self._drag_tab in positions: positions[self._drag_tab] = self._drag_pointer - self._drag_offset
+        return positions
+
+    def _sync_child_order(self):
+        children = [i for i in self]
+        items = [item for item in self._layout_items() if item.get_parent() is self]
+        top = self._drag_tab or self._preview
+        ordered = items + [item for item in children if item not in items and item is not top]
+        if top in children: ordered.append(top)
+        previous = None
+        for child in ordered:
+            if child.get_prev_sibling() is not previous: child.insert_after(self, previous)
+            previous = child
+
+    def set_tabs(self, tabs):
+        if tabs and tabs[0].page: self._set_drop_page_type(tabs[0].page)
+        pending, self._pending_positions = self._pending_positions, None
+        old_positions = self._visual_positions() if pending is None else pending
+        tabs = list(tabs)
+        unchanged = self._tabs == tabs
+        for tab in tabs:
+            if tab is self._external_widget and not tab.get_parent(): continue
+            self._reparent(tab, self)
+        for tab in self._tabs:
+            if tab not in tabs and tab is not self._external_widget and tab.get_parent() == self: tab.unparent()
+        self._tabs = tabs
+        self._sync_child_order()
+        if not unchanged or pending is not None: self._animate_reflow(old_positions)
+        if unchanged: self.queue_allocate()
+        else:
+            for tab in tabs: tab.__dict__.pop("_drop_start_position", None)
+            self.queue_resize()
+
+    def detach_page(self, page, tab=None, animate=False):
+        if tab is None: tab = next((item for item in self._tabs if item.page is page), None)
+        if not tab or tab not in self._tabs and tab.get_parent() != self: return False
+        old_positions = self._visual_positions()
+        index = self._tabs.index(tab) if tab in self._tabs else self._closing.get(tab, len(self._tabs))
+        if tab in self._tabs: self._tabs.remove(tab)
+        closing = bool(animate and self.get_mapped() and tab.get_parent() == self and tab is not self._external_widget)
+        if closing:
+            tab.set_properties(can_target=False, opacity=1)
+            self._close_item(tab, index)
+        elif tab is not self._external_widget and tab.get_parent() == self:
+            tab.unparent()
+        self._animate_reflow(old_positions)
+        self._sync_child_order()
+        self.queue_resize()
+        return closing
+
+    def _close_item(self, item, index):
+        self._finish_appearance(item)
+        self._closing[item] = index
+        def f(v, i=item): TabWidget._set_appearance_progress(i, v)
+        self._appearance_animations[item] = self._animate(item._appearance_progress, 0.0, self.VISIBILITY_ANIMATION_DURATION, f, self._closing_animation_done, item)
+
+    def _finish_appearance(self, item):
+        self._stop_animation(self._appearance_animations.pop(item, None))
+        self._closing.pop(item, None)
+
+    def _closing_animation_done(self, animation, item):
+        self._appearance_animations.pop(item, None)
+        self._closing.pop(item, None)
+        if item.get_parent() == self: item.unparent()
+        item.set_opacity(1.0)
+        item._appearance_progress = 1.0
+        if isinstance(item, TabWidget): item.unbind()
+        self.queue_resize()
+
+    def _animate_insertion(self, item):
+        if not self.get_mapped():
+            item._animate_on_insert, item._appearance_progress = True, 0.0
+            item.set_opacity(1.0)
+            return
+        item._animate_on_insert = False
+        self._stop_animation(self._appearance_animations.pop(item, None))
+        progress = item._appearance_progress
+        def f(v, i=item): TabWidget._set_appearance_progress(i, v)
+        if progress >= .999 or not self._animations_enabled():
+            f(1.0)
+            return
+        item.set_opacity(progress)
+        self._appearance_animations[item] = self._animate(progress, 1.0, max(1, round(self.VISIBILITY_ANIMATION_DURATION * (1.0 - progress))), f)
+
+    def _animate_pending_insertions(self, *_):
+        for tab in list(self._tabs):
+            if tab._animate_on_insert: self._animate_insertion(tab)
+
+    def _animations_enabled(self): return self.get_settings().get_property("gtk-enable-animations")
+
+    def select_page(self, page):
+        for tab in self._tabs:
+            tab.set_selected(tab.page == page)
+            if tab.page == page: self._scroll_tab_into_view(tab)
+
+    def _scroll_tab_into_view(self, tab):
+        if not self.get_mapped() or tab not in self._positions: return
+        adjustment = self._axis_adjustment()
+        current, page_size = adjustment.get_value(), adjustment.get_page_size()
+        position = self._position_of(tab)
+        width = self._widths.get(tab, self._tab_main_size(tab))
+        padding = max(0.0, min(width, page_size - width) / 2.0)
+        target = current
+        if position - self.TAB_SPACING < current: target = position - padding
+        elif position + width + self.TAB_SPACING > current + page_size: target = position + width + padding - page_size
+        target = max(adjustment.get_lower(), min(target, adjustment.get_upper() - page_size))
+        if abs(target - current) >= 1.0: self._scroll_to(target)
+
+    def _scroll_to(self, target):
+        adjustment = self._axis_adjustment()
+        self._stop_animation(self._scroll_animation)
+        self._scroll_animation, self._scroll_target = None, target
+        if not self._animations_enabled(): adjustment.set_value(target)
+        else: self._scroll_animation = self._animate(adjustment.get_value(), target, self.SCROLL_ANIMATION_DURATION, adjustment.set_value, self._clear_scroll_animation)
+
+    def _on_scroll(self, controller, dx, dy):
+        delta = self._axis(dx, dy) if abs(self._axis(dx, dy)) > .001 else self._axis(dy, dx)
+        adjustment = self._axis_adjustment()
+        page_size = max(0.0, adjustment.get_page_size())
+        unit = min(page_size ** (2.0 / 3.0), page_size / 2.0)
+        if abs(delta) < .001 or unit <= 0: return False
+        if self._horizontal and self.get_direction() == Gtk.TextDirection.RTL: delta = -delta
+        current = self._scroll_target if self._scroll_animation else adjustment.get_value()
+        self._scroll_to(max(adjustment.get_lower(), min(current + delta * unit, adjustment.get_upper() - page_size)))
+        return True
+
+    def _stop_reflow(self):
+        for animation in self._animations.values(): self._stop_animation(animation)
+        self._animations.clear()
+        for tab in self._tabs:
+            if tab is not self._drag_tab: tab._reorder_offset = 0.0
+        self.queue_allocate()
+
+    def _animate_reflow(self, old_positions, immediate=False):
+        items = self._layout_items()
+        if not self.get_mapped() or not self._animations_enabled() or any(getattr(item, "_appearance_progress", 1.0) < .999 for item in items):
+            self._stop_reflow()
+            return
+        targets = {}
+        start = self.TAB_SPACING
+        for item, size in zip(items, self._planned_widths(items)):
+            targets[item] = start
+            start += max(0, size + self.TAB_SPACING)
+        for tab in self._tabs:
+            if tab is self._drag_tab or tab not in targets: continue
+            offset = old_positions.get(tab, getattr(tab, "_drop_start_position", targets[tab])) - targets[tab]
+            self._stop_animation(self._animations.pop(tab, None))
+            tab._reorder_offset = 0.0 if immediate or abs(offset) < .5 else offset
+            if tab._reorder_offset:
+                self._animations[tab] = self._animate(offset, 0.0, self.REORDER_ANIMATION_DURATION, tab._set_tab_offset)
+        self.queue_allocate()
+
+    def _index_at(self, coordinate):
+        tabs = [tab for tab in self._tabs if tab not in (self._drag_tab, self._external_widget)]
+        return next((index for index, tab in enumerate(tabs) if coordinate < self._position_of(tab, index) + self._widths.get(tab, self._tab_main_size(tab)) / 2.0), len(tabs))
+
+    def _pick_tab(self, x, y):
+        widget = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if widget and not isinstance(widget, TabWidget) and not isinstance(widget, Gtk.Button):
+            widget = widget.get_ancestor(TabWidget)
+        if isinstance(widget, TabWidget): return widget if widget in self._tabs else None
+        coordinate = self._axis(x, y) + self._axis_adjustment().get_value()
+        return next((tab for tab in self._tabs if 0 <= coordinate - self._position_of(tab) <= self._widths.get(tab, self._slot_size)), None)
+
+    def _update_reorder_index(self, immediate=False):
+        tab, tabs = self._drag_tab, self._drag_base_tabs
+        if tab not in tabs: return
+        old_positions = self._visual_positions()
+        index = max(0, min(len(tabs) - 1, self._drag_index))
+        pointer = self._drag_pointer
+        if abs(pointer - self._drag_last_pointer) > .5: self._drag_direction = 1 if pointer > self._drag_last_pointer else -1
+        self._drag_last_pointer = pointer
+        left = pointer - self._drag_offset
+        if self._drag_direction > 0:
+            while index < len(tabs) - 1 and self._drag_base_positions.get(tabs[index + 1], 0.0) + self._drag_base_widths.get(tabs[index + 1], self._tab_main_size(tabs[index + 1])) / 2.0 < left + self._drag_width + self.TAB_SPACING: index += 1
+        elif self._drag_direction < 0:
+            while index > 0 and self._drag_base_positions.get(tabs[index - 1], 0.0) + self._drag_base_widths.get(tabs[index - 1], self._tab_main_size(tabs[index - 1])) / 2.0 > left - self.TAB_SPACING: index -= 1
+        if index == self._drag_index:
+            if immediate: self._stop_reflow()
+            return
+        self._drag_index = max(0, min(len(self._tabs) - 1, index))
+        self._animate_reflow(old_positions, immediate)
+
+    def _gesture_drag_begin(self, gesture, x, y):
+        self._pressed_tab = self._pick_tab(x, y)
+        self._start_x, self._start_y = x, y
+        if self._pressed_tab: self._pressed_tab._drag_snapshot = Gtk.WidgetPaintable.new(self._pressed_tab).get_current_image()
+
+    def _gesture_drag_update(self, gesture, dx, dy):
+        tab = self._pressed_tab
+        if not tab or not tab.page or not self.view: return
+        x, y = self._start_x + dx, self._start_y + dy
+        if not self._drag_tab:
+            if max(abs(dx), abs(dy)) < max(1, self.get_settings().get_property("gtk-dnd-drag-threshold")): return
+            self._start_internal_reorder(tab, self._start_x, self._start_y)
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._drag_local_main = self._axis(x, y)
+        self._drag_pointer = self._drag_local_main + self._axis_adjustment().get_value()
+        if not self.pinned and self.view.get_n_pages() > 1 and self._outside_reorder_bounds(x, y):
+            self._restore_local_reorder_to_source(tab)
+            if self._begin_external_drag(gesture, x, y):
+                gesture.set_state(Gtk.EventSequenceState.DENIED)
+                self._pressed_tab = None
+                return
+        self._route_same_bar_reorder(tab, x, y)
+        self.queue_allocate()
+
+    def _route_same_bar_reorder(self, tab, x, y):
+        bar_x, bar_y = self._point(self, self.bar, x, y)
+        target = self.bar._drop_box_at(bar_x, bar_y)
+        target_x, target_y = self._point(self.bar, target, bar_x, bar_y)
+        if self._target_box not in (None, self, target): self._target_box._clear_drop_placeholder()
+        self._target_box = target
+        if target is not self:
+            target._update_external_drop(self, target_x, target_y)
+            self._stop_autoscroll()
+            return
+        tab.set_opacity(1.0)
+        self._reparent(tab, self)
+        self._drag_local_main = self._axis(target_x, target_y)
+        self._drag_pointer = self._drag_local_main + self._axis_adjustment().get_value()
+        self._update_reorder_index()
+        self._start_autoscroll()
+        self.queue_allocate()
+
+    def _restore_local_reorder_to_source(self, tab):
+        if self._target_box not in (None, self): self._target_box._clear_drop_placeholder()
+        self._reparent(tab, self)
+        tab.set_opacity(1.0)
+        tab.add_css_class("dragging")
+        self._target_box = self
+
+    def _finish_local_cross_box_reorder(self, tab, target, x, y):
+        old_positions = self._visual_positions()
+        target._receive_tab(self, x, y)
+        target._clear_drop_placeholder()
+        self._end_reorder()
+        self._stop_autoscroll()
+        self._animate_reflow(old_positions)
+        self.bar._receiving_widget = None
+        self.bar._sync_order()
+        self.bar._apply_selection_styles(tab.page)
+        self.queue_resize()
+
+    def _start_internal_reorder(self, tab, x, y):
+        old_positions = self._visual_positions()
+        self._drag_base_tabs, self._drag_base_positions, self._drag_base_widths = list(self._tabs), dict(self._positions), dict(self._widths)
+        self._drag_tab = tab
+        self._drag_index = self._tabs.index(tab)
+        self._drag_width = self._tab_main_size(tab)
+        self._drag_local_main = self._axis(x, y)
+        self._drag_pointer = self._drag_last_pointer = self._drag_local_main + self._axis_adjustment().get_value()
+        self._drag_direction = 0
+        self._drag_offset = self._drag_pointer - self._positions.get(tab, self.TAB_SPACING + self._drag_index * (self._slot_size + self.TAB_SPACING))
+        tab._drag_hotspot = (self._axis(self._drag_offset, x), self._axis(y, self._drag_offset))
+        self._reorder_placeholder = Gtk.Box(css_classes=["tab-placeholder"])
+        self._reorder_placeholder.set_parent(self)
+        tab.set_opacity(1.0)
+        tab.add_css_class("dragging")
+        self._target_box = self
+        self.view.set_selected_page(tab.page)
+        self._sync_child_order()
+        self._animate_reflow(old_positions)
+
+    def _end_reorder(self):
+        if self._reorder_placeholder and self._reorder_placeholder.get_parent() == self: self._reorder_placeholder.unparent()
+        self._drag_tab.remove_css_class("dragging")
+        self._reorder_placeholder = self._drag_tab = self._target_box = None
+        self._drag_index = -1
+
+    def _outside_reorder_bounds(self, x, y):
+        threshold = max(1, self.get_settings().get_property("gtk-dnd-drag-threshold")) * 4
+        x, y = self._point(self, self.bar, x, y)
+        return x < -threshold or y < -threshold or x > self.bar.get_width() + threshold or y > self.bar.get_height() + threshold
+
+    def _begin_external_drag(self, gesture, x, y):
+        tab, view = self._drag_tab, self.view
+        if not tab or not tab.page: return False
+        page, native, device = tab.page, self.get_native(), gesture.get_current_event_device()
+        if not native or not native.get_surface() or not device: return False
+        success, point = self.compute_point(native, Graphene.Point().init(float(x - tab._drag_hotspot[0]), float(y - tab._drag_hotspot[1])))
+        if not success: return False
+        content = Gdk.ContentProvider.new_for_value(GObject.Value(page.__gtype__, page))
+        self._staging = type(view)()
+        self._external_widget, self._external_page = tab, page
+        self._origin_index, self._origin_pinned = self._page_position(view, page), page.get_pinned()
+        self.bar._sync_frozen = True
+        view.transfer_page(page, self._staging, self._staging.get_n_pinned_pages() if page.get_pinned() else self._staging.get_n_pages())
+        drag = Gdk.Drag.begin(native.get_surface(), device, content, Gdk.DragAction.MOVE, round(point.x), round(point.y))
+        if not drag:
+            self._restore_staged_page()
+            self.bar._sync_order()
+            self.bar._receiving_widget = self._external_widget = None
+            return False
+        self._external_drag, TabBox._dragging = drag, self
+        self._external_result = self._detach_requested = False
+        self._target_box = None
+        self.bar._active_drag_widget = tab
+        old_positions = self._visual_positions()
+        self._end_reorder()
+        tab.add_css_class("dragging")
+        if tab in self._tabs: self._tabs.remove(tab)
+        tab.set_opacity(0.0)
+        if tab.get_parent() == self: tab.unparent()
+        self._create_drag_icon(drag, tab)
+        drag.connect("drop-performed", self._external_drop_performed)
+        drag.connect("dnd-finished", self._external_dnd_finished)
+        drag.connect("cancel", self._external_cancelled)
+        self.bar._sync_frozen = False
+        self.bar._sync_order()
+        self.bar.box.queue_resize()
+        self.bar.pinned_box.queue_resize()
+        self._animate_reflow(old_positions)
+        self._stop_autoscroll()
+        return True
+
+    def _create_drag_icon(self, drag, tab):
+        picture = self._picture = self._snapshot_picture(tab, ["tab-drag-icon", "dragging"])
+        width, height = max(1, picture.get_paintable().get_intrinsic_width()), max(1, picture.get_paintable().get_intrinsic_height())
+        picture.set_halign(Gtk.Align.START)
+        picture.set_size_request(width, height)
+        self._icon = Gtk.DragIcon.get_for_drag(drag)
+        self._icon.set_child(picture)
+        drag.set_hotspot(max(0, min(width, int(tab._drag_hotspot[0]))), max(0, min(height, int(tab._drag_hotspot[1]))))
+
+    def _set_icon_visible(self, visible):
+        if not self._icon: return
+        visible = bool(visible and not self._external_result)
+        self._icon.set_properties(child=self._picture if visible else None, visible=visible)
+        self._icon.queue_draw()
+
+    def _restore_staged_page(self):
+        tab, page, view, bar = self._external_widget, self._external_page, self.view, self.bar
+        bar._sync_frozen, bar._receiving_widget = True, tab
+        if self._page_position(self._staging, page) >= 0:
+            self._staging.transfer_page(page, view, max(0, min(self._origin_index, view.get_n_pages())))
+        if self._page_position(view, page) >= 0:
+            if page.get_pinned() != self._origin_pinned: view.set_page_pinned(page, self._origin_pinned)
+            view.reorder_page(page, max(0, min(self._origin_index, view.get_n_pages() - 1)))
+            view.set_selected_page(page)
+            tab.bar = bar
+        bar._sync_frozen = False
+
+    def _gesture_drag_end(self, gesture, dx, dy):
+        tab = self._drag_tab
+        if tab:
+            x, y = self._start_x + dx, self._start_y + dy
+            if not self._outside_reorder_bounds(x, y): self._route_same_bar_reorder(tab, x, y)
+            target = self._target_box
+            if target and target is not self:
+                self._finish_local_cross_box_reorder(tab, target, *self._point(self.bar, target, *self._point(self, self.bar, x, y)))
+            else: self._finish_internal_reorder()
+        self._pressed_tab = None
+        self._stop_autoscroll()
+
+    def _gesture_drag_cancelled(self, gesture, sequence):
+        if self._drag_tab:
+            self._restore_local_reorder_to_source(self._drag_tab)
+            self._cancel_internal_reorder()
+        self._pressed_tab = None
+
+    def _external_drop_performed(self, drag):
+        if not self._external_result: self._detach_requested = True
+
+    def _external_dnd_finished(self, drag):
+        if self._external_drag is not drag: return
+        self._finish_external_drag(self._external_result or self._detach_requested and self._detach_into_new_window())
+
+    def _external_cancelled(self, drag, reason):
+        if self._external_drag is drag: self._finish_external_drag(reason == Gdk.DragCancelReason.NO_TARGET and self._detach_into_new_window())
+        return True
+
+    def _set_external_page_owner(self, in_source_bar):
+        tab, bar, view, staging = self._external_widget, self.bar, self.view, self._staging
+        if not tab: return
+        page = self._external_page
+        owned = self._page_position(view, page) >= 0
+        if in_source_bar:
+            box = bar.pinned_box if page.get_pinned() else bar.box
+            needs_sync = bar._page_widgets.get(page) is not tab or tab not in box._tabs or tab.get_parent() is not box
+            if not owned:
+                if self._page_position(staging, page) < 0: return
+                bar._sync_frozen, bar._receiving_widget = True, tab
+                staging.transfer_page(page, view, max(0, min(self._origin_index, view.get_n_pages())))
+                needs_sync = True
+            if view.get_selected_page() is not page: view.set_selected_page(page)
+            bar._sync_frozen = False
+            if needs_sync:
+                bar._receiving_widget = tab
+                bar._sync_order()
+                bar._receiving_widget = None
+            bar._apply_selection_styles(page)
+            tab.add_css_class("dragging")
+        elif owned:
+            bar._sync_frozen, bar._receiving_widget = True, tab
+            view.transfer_page(page, staging, staging.get_n_pinned_pages() if page.get_pinned() else staging.get_n_pages())
+            bar._sync_frozen = False
+            bar._sync_order()
+            bar._receiving_widget = None
+
+    def _after_leave(self):
+        if self._external_widget and not self._external_result:
+            if not self._target_box or self._target_box.bar is not self.bar: self._set_external_page_owner(False)
+            self._set_icon_visible(not self._target_box)
+
+    def _detach_into_new_window(self):
+        page = self._external_page
+        new_view = self.view.emit("create-window")
+        if not new_view: return False
+        owner = self._staging if self._page_position(self._staging, page) >= 0 else self.view
+        owner.transfer_page(page, new_view, new_view.get_n_pinned_pages() if page.get_pinned() else new_view.get_n_pages())
+        self._external_result = True
+        return True
+
+    def _finish_external_drag(self, success):
+        tab, drag, bar = self._external_widget, self._external_drag, self.bar
+        if not tab: return
+        bars = dict.fromkeys((bar, tab.bar))
+        TabBox._dragging = None
+        self._stop_autoscroll()
+        if not success: self._restore_staged_page()
+        if self._target_box: self._target_box._clear_drop_placeholder()
+        self._set_icon_visible(False)
+        tab.set_opacity(1.0)
+        tab.remove_css_class("dragging")
+        if not success: tab.bar = bar
+        self._external_widget = self._external_page = self._external_drag = self._staging = self._icon = self._picture = self._target_box = None
+        self._external_result = False
+        for item in bars: item._sync_frozen = False
+        for item in bars: item._sync_order()
+        for item in bars:
+            item._receiving_widget = None
+            if item.view: item._apply_selection_styles(item.view.get_selected_page())
+        bar._active_drag_widget = None
+        if not tab.get_parent() and all(tab not in item._page_widgets.values() for item in bars):
+            tab.unbind()
+            tab.page = None
+        self.queue_resize()
+        if drag: drag.drop_done(bool(success))
+
+    def _finish_internal_reorder(self):
+        tab = self._drag_tab
+        if not tab: return
+        old_positions = self._visual_positions()
+        page, index = tab.page, max(0, min(len(self._tabs) - 1, self._drag_index))
+        self._end_reorder()
+        self._sync_child_order()
+        self._pending_positions = old_positions
+        if page and self.view:
+            position = index if self.pinned else self.view.get_n_pinned_pages() + index
+            position = max(0, min(self.view.get_n_pages() - 1, position))
+            self.bar._sync_frozen = True
+            self.view.reorder_page(page, position)
+            self.bar._sync_frozen = False
+            if self._page_position(self.view, page) == position: self.bar._sync_order()
+        if self._pending_positions is not None:
+            positions, self._pending_positions = self._pending_positions, None
+            self._animate_reflow(positions)
+        self._stop_autoscroll()
+        self.queue_resize()
+
+    def _cancel_internal_reorder(self):
+        tab = self._drag_tab
+        if not tab: return
+        old_positions = self._visual_positions()
+        self._restore_local_reorder_to_source(tab)
+        self._end_reorder()
+        self._sync_child_order()
+        self._animate_reflow(old_positions)
+        self._stop_autoscroll()
+        self.bar._sync_order()
+        self.queue_allocate()
+
+    def _update_external_drop(self, source, x, y):
+        tab = source._drag_tab or source._external_widget
+        if not tab or not self.view: return 0
+        page = tab.page
+        same_bar = source.bar is self.bar
+        if same_bar:
+            tab.add_css_class("dragging")
+            if source._external_widget is tab:
+                source._set_external_page_owner(True)
+                if self._page_position(source.view, page) >= 0: tab.set_opacity(0.0)
+        else: source._set_external_page_owner(False)
+        source._set_icon_visible(False)
+        if source._target_box not in (None, self): source._target_box._clear_drop_placeholder()
+        source._target_box = self
+        if source._drag_tab is tab: tab.set_opacity(1.0 if same_bar else 0.0)
+        new_session = not self._preview or self._preview._page is not page
+        if new_session: self._create_preview(tab)
+        for widget in (self._preview, self._preview._source_tab): TabWidget._toggle(widget, "dragging", same_bar)
+        old_positions = self._visual_positions()
+        old_index = self._drop_index
+        self._drop_source, self._drop_source_widget = source, tab
+        self._drop_local_main = self._axis(x, y)
+        self._drop_pointer = self._drop_local_main + self._axis_adjustment().get_value()
+        if new_session:
+            self._drop_base_tabs = [item for item in self._tabs if item is not tab]
+            self._drop_base_positions, self._drop_base_widths = self._baseline_positions(self._drop_base_tabs)
+            self._drop_direction, self._drop_last_pointer = 0, self._drop_pointer
+            center = self._drop_pointer - self._drop_hotspot(tab) + self._drop_tab_width(tab) / 2.0
+            self._drop_index = sum(self._drop_base_positions[item] + self._drop_base_widths[item] / 2.0 < center for item in self._drop_base_tabs)
+        else: self._update_drop_index()
+        if not self._drop_placeholder:
+            self._drop_placeholder = Gtk.Box(css_classes=["tab-placeholder", "tab-drop-placeholder"])
+            self._drop_placeholder._appearance_progress = 0.0
+            self._drop_placeholder.set_parent(self)
+            self._animate_insertion(self._drop_placeholder)
+        self._sync_child_order()
+        if new_session or old_index != self._drop_index: self._animate_reflow(old_positions)
+        self._start_autoscroll()
+        self.queue_resize()
+        return Gdk.DragAction.MOVE
+
+    def _create_preview(self, tab):
+        self._clear_drop_placeholder()
+        preview = self._snapshot_picture(tab, ["tab-reorder-preview"])
+        preview._page, preview._drag_hotspot, preview._size, preview._capture_id = tab.page, tab._drag_hotspot, None, 0
+        source = preview._source_tab = TabWidget(self.bar, tab.page, css_classes=["tab"])
+        source.set_properties(can_target=False, focusable=False)
+        source.set_selected(True)
+        source.set_parent(self)
+        preview.set_parent(self)
+        self._preview = preview
+
+    def _baseline_positions(self, tabs):
+        if all(tab in self._positions and tab in self._widths for tab in tabs):
+            return {tab: self._positions[tab] for tab in tabs}, {tab: self._widths[tab] for tab in tabs}
+        items = self._layout_items()
+        items += [tab for tab in tabs if tab not in items]
+        main_size = self._axis(self.get_width(), self.get_height())
+        if main_size <= 0: main_size = max(1, self._content_size, len(items) * self.PREFERRED_TAB_WIDTH)
+        positions, widths = {}, {}
+        start = self.TAB_SPACING
+        for item, size in zip(items, self._size_plan(items, main_size)[0]):
+            if item in tabs: positions[item], widths[item] = start, max(0, size)
+            start += max(0, size + self.TAB_SPACING)
+        return positions, widths
+
+    def _drop_tab_width(self, tab): return max(1, self._axis(tab.get_width(), tab.get_height()) or self._slot_size)
+
+    def _drop_hotspot(self, tab): return self._axis(*tab._drag_hotspot)
+
+    def _drop_motion(self, target, x, y): return self._update_external_drop(TabBox._dragging, x, y) if TabBox._dragging else 0
+
+    def _drop_leave(self, target):
+        self._clear_drop_placeholder()
+        if TabBox._dragging: Task.invoke(TabBox._dragging._after_leave)
+
+    def _drop(self, target, value, x, y):
+        source = TabBox._dragging
+        if not source or not source._external_widget or not self.view: return False
+        if self._preview and self._preview._page is source._external_page:
+            self._drop_local_main = self._axis(x, y)
+            self._drop_pointer = self._drop_local_main + self._axis_adjustment().get_value()
+            self._update_drop_index()
+        self._receive_tab(source, x, y)
+        Task.invoke(source._finish_committed_drag, source._external_drag)
+        return True
+
+    def _finish_committed_drag(self, drag):
+        if self._external_drag is drag: self._finish_external_drag(True)
+
+    def _clear_drop_placeholder(self):
+        preview, placeholder, source = self._preview, self._drop_placeholder, self._drop_source
+        if placeholder:
+            self._stop_animation(self._appearance_animations.pop(placeholder, None))
+            if placeholder.get_parent() == self and placeholder._appearance_progress > .001 and self.get_mapped() and self._animations_enabled():
+                self._close_item(placeholder, max(0, self._drop_index))
+            elif placeholder.get_parent() == self: placeholder.unparent()
+        if preview:
+            preview.unparent()
+            preview.set_paintable(None)
+            preview._source_tab.unbind()
+            preview._source_tab.page = None
+            preview._source_tab.unparent()
+        if source and source._target_box is self:
+            source._target_box = source if source._drag_tab else None
+            if source._drag_tab: source._drag_tab.set_opacity(1.0)
+        self._preview = self._drop_placeholder = self._drop_source = self._drop_source_widget = None
+        self._drop_index = -1
+        if not self._drag_tab: self._stop_autoscroll()
+        self._animate_reflow(self._visual_positions())
+        self.queue_resize()
+
+    def _receive_tab(self, source, x, y):
+        tab = source._drag_tab or source._external_widget
+        page, external = tab.page, source._external_widget is tab
+        owner = source._staging if external and self._page_position(source._staging, page) >= 0 else source.view
+        source_bar, target_bar = source.bar, self.bar
+        index = max(0, self._drop_index if self._preview and self._preview._page is page else self._index_at(self._axis(x, y) + self._axis_adjustment().get_value()))
+        positions = self._visual_positions()
+        tab._drop_start_position = positions[tab] if tab in positions else self._drop_pointer - self._drop_hotspot(tab)
+        target_bar._receiving_widget = tab
+        source_bar._sync_frozen = target_bar._sync_frozen = True
+        tab.bar = target_bar
+        if owner is not self.view:
+            owner.transfer_page(page, self.view, self.view.get_n_pinned_pages() if self.pinned else self.view.get_n_pages())
+        if page.get_pinned() != self.pinned: self.view.set_page_pinned(page, self.pinned)
+        pinned_count = self.view.get_n_pinned_pages()
+        position = min(index, pinned_count - 1) if self.pinned else min(pinned_count + index, self.view.get_n_pages() - 1)
+        self.view.reorder_page(page, max(0, position))
+        self.view.set_selected_page(page)
+        target_bar._apply_selection_styles(page)
+        if external:
+            source._external_result = True
+            source._set_icon_visible(False)
+        source_bar._sync_frozen = target_bar._sync_frozen = False
+        source_bar._sync_order()
+        if target_bar is not source_bar: target_bar._sync_order()
+        tab.set_opacity(1.0)
+        tab.remove_css_class("dragging")
+        target_bar._apply_selection_styles(self.view.get_selected_page())
+
+    def _start_autoscroll(self):
+        if self._autoscroll_tick_id or not self.get_mapped(): return
+        self._autoscroll_time = self.get_frame_clock().get_frame_time()
+        self._autoscroll_tick_id = self.add_tick_callback(self._autoscroll_tick)
+
+    def _stop_autoscroll(self):
+        if self._autoscroll_tick_id: self.remove_tick_callback(self._autoscroll_tick_id)
+        self._autoscroll_tick_id = 0
+
+    def _autoscroll_tick(self, widget, frame_clock):
+        tab = self._drag_tab or self._preview
+        if not tab:
+            self._autoscroll_tick_id = 0
+            return False
+        width = max(1, self._widths.get(tab, tab.get_width() or self._slot_size))
+        x = self._drag_pointer - self._drag_offset - self.TAB_SPACING if self._drag_tab else self._drop_pointer - width / 2
+        area = max(1.0, width / 2.0)
+        x = max(area, min(x, max(self._content_size, width + area * 2) - width - area))
+        adjustment = self._axis_adjustment()
+        value, page_size = adjustment.get_value(), adjustment.get_page_size()
+        start, end = value + area, value + page_size - width - area
+        factor = -(start - x) / area if x < start else (x - end) / area if x > end else 0.0
+        factor = max(-1.0, min(1.0, factor)) ** 3
+        now = frame_clock.get_frame_time()
+        elapsed = max(0, now - self._autoscroll_time) / 1000.0
+        self._autoscroll_time = now
+        if abs(factor) > .000001:
+            raw = factor * elapsed * self.AUTOSCROLL_SPEED
+            offset = int(raw) + (raw > int(raw)) - (raw < int(raw))
+            self._autoscrolling = True
+            adjustment.set_value(max(adjustment.get_lower(), min(value + offset, adjustment.get_upper() - page_size)))
+            if self._drag_tab:
+                self._drag_pointer = self._drag_local_main + adjustment.get_value()
+                self._update_reorder_index(True)
+            else:
+                self._drop_pointer = self._drop_local_main + adjustment.get_value()
+                self._update_drop_index(True)
+            self._autoscrolling = False
+        self.queue_allocate()
+        return True
+
+    def _update_drop_index(self, immediate=False):
+        if not self._preview: return
+        tabs, positions, widths = self._drop_base_tabs, self._drop_base_positions, self._drop_base_widths
+        pointer = self._drop_pointer
+        if abs(pointer - self._drop_last_pointer) > .5: self._drop_direction = 1 if pointer > self._drop_last_pointer else -1
+        self._drop_last_pointer = pointer
+        moving = self._drop_source_widget
+        left = pointer - self._drop_hotspot(moving)
+        right = left + self._drop_tab_width(moving)
+        index = max(0, min(len(tabs), self._drop_index))
+        if self._drop_direction > 0:
+            while index < len(tabs) and right + self.TAB_SPACING > positions[tabs[index]] + widths[tabs[index]] / 2.0: index += 1
+        elif self._drop_direction < 0:
+            while index > 0 and left - self.TAB_SPACING < positions[tabs[index - 1]] + widths[tabs[index - 1]] / 2.0: index -= 1
+        else: index = sum(positions[tabs[position]] + widths[tabs[position]] / 2.0 < (left + right) / 2.0 for position in range(len(tabs)))
+        if index == self._drop_index:
+            if immediate: self._stop_reflow()
+            return
+        old_positions = self._visual_positions()
+        self._drop_index = index
+        self._animate_reflow(old_positions, immediate)
+
+    def abort_external_drag(self):
+        if self._external_widget: self._finish_external_drag(False)
+
+    def do_dispose(self):
+        self._stop_autoscroll()
+        self.abort_external_drag()
+        for animation in (self._scroll_animation, *self._animations.values(), *self._appearance_animations.values()): self._stop_animation(animation)
+        self._animations.clear()
+        self._appearance_animations.clear()
+        self._closing.clear()
+        for adjustment, handlers in self._adjustment_handlers.values():
+            for handler in handlers: adjustment.disconnect(handler)
+        self._adjustment_handlers.clear()
+        self._tabs = []
+        while child := self.get_first_child():
+            if isinstance(child, TabWidget): child.unbind()
+            child.unparent()
+
+class TabBar(Object, Gtk.Revealer):
+    autohide = GObject.Property(type=bool, default=True)
+    orientation = GObject.Property(type=Gtk.Orientation, default=Gtk.Orientation.HORIZONTAL)
+
+    @GObject.Property(type=GObject.Object)
+    def view(self): return getattr(self, "_view", None)
+
+    @view.setter
+    def view(self, value):
+        old = self.view
+        if old is value: return
+        self._view = value
+        if getattr(self, "_ready", False): self._replace_view(old, value)
+
+    def __init__(self, view=None, **kwargs):
+        kwargs.setdefault("css_name", "tabbar")
+        kwargs.setdefault("transition_type", Gtk.RevealerTransitionType.SLIDE_DOWN)
+        kwargs.setdefault("transition_duration", 200)
+        kwargs.setdefault("child", Gtk.Box())
+        super().__init__(**kwargs)
+        self._context_menu = Gtk.PopoverMenu(halign=Gtk.Align.START, has_arrow=False, position=Gtk.PositionType.BOTTOM)
+        self._context_menu.set_parent(self)
+        self._ready = self._sync_frozen = False
+        self._view = self._receiving_widget = self._active_drag_widget = self._pressed_tab = None
+        self._view_handlers = []
+        self._page_widgets = {}
+        self.pinned_box = TabBox(self, pinned=True, expand_tabs=False, css_classes=["pinned-tabbox"])
+        self.box = TabBox(self, expand_tabs=True, css_classes=["tabbox-normal"])
+        for i in (self.pinned_box, self.box, self.get_child()): self.bind_property("orientation", i, "orientation", SYNC_BIND)
+        windows = []
+        for box, natural in ((self.pinned_box, True), (self.box, False)):
+            window = Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_width=natural, propagate_natural_height=natural, kinetic_scrolling=True)
+            scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.KINETIC, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            scroll.connect("scroll", box._on_scroll)
+            window.add_controller(scroll)
+            self.get_child().append(window)
+            windows.append(window)
+        self.pinned_scrolled_window, self.scrolled_window = windows
+        self.pinned_scrolled_window.get_child().bind_property("orientation", self.pinned_scrolled_window, "hexpand", DEFAULT_BIND, invert_bool_bind)
+        self.pinned_scrolled_window.get_child().bind_property("orientation", self.pinned_scrolled_window, "vexpand", DEFAULT_BIND, bool_bind)
+        self.scrolled_window.get_child().bind_property("orientation", self.pinned_scrolled_window, "hexpand", DEFAULT_BIND, bool_bind)
+        self.scrolled_window.get_child().bind_property("orientation", self.pinned_scrolled_window, "vexpand", DEFAULT_BIND, invert_bool_bind)
+        click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", self._tab_pressed)
+        click.connect("released", self._tab_released)
+        self.add_controller(click)
+        self.connect("notify::autohide", self._update_autohide)
+        self._ready = True
+        if view: self.view = view
+
+    def _replace_view(self, old, view):
+        for box in (self.pinned_box, self.box):
+            box.abort_external_drag()
+            box._clear_drop_placeholder()
+            box._cancel_internal_reorder()
+        for obj, handler in self._view_handlers: obj.disconnect(handler)
+        for page in list(self._page_widgets): self._release_page(page)
+        for box in (self.pinned_box, self.box):
+            box.view = view
+            box._set_drop_page_type()
+        signals = ("page-attached", "page-detached", "page-reordered", "notify::selected-page", "notify::n-pages", "notify::n-pinned-pages", "notify::is-transferring-page", "notify::default-icon")
+        self._view_handlers = [(view, view.connect(signal, self._view_changed)) for signal in signals] if view else []
+        self._sync_order()
+
+    def _view_changed(self, *_):
+        if not self._sync_frozen: self._sync_order()
+
+    def _apply_selection_styles(self, page):
+        widgets = [*self._page_widgets.values(), self._active_drag_widget]
+        for box in (self.pinned_box, self.box): widgets += [*box._tabs, box._external_widget, box._drag_tab]
+        for widget in set(widgets) - {None}: widget.set_selected(widget.page == page)
+
+    def _sync_order(self):
+        view = self.view
+        pages = [view.get_nth_page(index) for index in range(view.get_n_pages())] if view else []
+        for page in list(self._page_widgets):
+            if page not in pages: self._release_page(page)
+        entering = []
+        for page in pages:
+            if page in self._page_widgets:
+                self._page_widgets[page]._update_icon()
+                continue
+            widget = next((item for item in (self._receiving_widget, self._active_drag_widget) if item and item.page is page), None)
+            if not widget:
+                widget = TabWidget(self, page)
+                widget._animate_on_insert, widget._appearance_progress = True, 0.0
+                entering.append(widget)
+            else:
+                if isinstance(widget.get_parent(), TabBox): widget.get_parent()._finish_appearance(widget)
+                widget._appearance_progress = 1.0
+                widget.set_can_target(True)
+            widget.set_opacity(1.0)
+            widget.bar, widget.page = self, page
+            self._page_widgets[page] = widget
+        pinned_count = view.get_n_pinned_pages() if view else 0
+        self.pinned_box.set_tabs([self._page_widgets[page] for page in pages[:pinned_count]])
+        self.box.set_tabs([self._page_widgets[page] for page in pages[pinned_count:]])
+        for widget in entering: (self.pinned_box if widget.page.get_pinned() else self.box)._animate_insertion(widget)
+        selected = view.get_selected_page() if view else None
+        self.pinned_box.select_page(selected)
+        self.box.select_page(selected)
+        self._apply_selection_styles(selected)
+        self._update_autohide()
+        self.queue_resize()
+
+    def _release_page(self, page):
+        widget = self._page_widgets.pop(page, None)
+        if not widget: return
+        transferring = widget in (self._active_drag_widget, self._receiving_widget) or bool(self.view and self.view.get_is_transferring_page())
+        animated = [box.detach_page(page, widget, animate=not transferring) for box in (self.pinned_box, self.box)]
+        if not any(animated) and not transferring: widget.unbind()
+
+    def _update_autohide(self, *_):
+        view = self.view
+        revealed = bool(view and (not self.autohide or view.get_n_pages() > 1 or view.get_n_pinned_pages() > 0 or view.get_is_transferring_page()))
+        if self.get_reveal_child() != revealed: self.set_reveal_child(revealed)
+
+    def _tab_at(self, x, y):
+        widget = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if widget and not isinstance(widget, TabWidget):
+            widget = widget.get_ancestor(TabWidget)
+        return widget
+
+    def _tab_pressed(self, gesture, n_press, x, y):
+        self._pressed_tab = self._tab_at(x, y)
+        if self._pressed_tab and self.view and gesture.get_current_button() == Gdk.BUTTON_MIDDLE: gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+    def _tab_released(self, gesture, n_press, x, y):
+        tab, pressed = self._tab_at(x, y), self._pressed_tab
+        self._pressed_tab = None
+        if not tab or not self.view or not tab.page: return
+        button = gesture.get_current_button()
+        if button == Gdk.BUTTON_PRIMARY: self.view.set_selected_page(tab.page)
+        if button == Gdk.BUTTON_SECONDARY:
+            self._popup_tab_menu(tab, x, y)
+        if button == Gdk.BUTTON_MIDDLE and tab == pressed: self.view.close_page(tab.page)
+
+    def _popup_tab_menu(self, tab, x, y):
+        view = self.view
+        if not view or not view.get_menu_model(): return False
+        view.emit("setup-menu", tab.page)
+        if self._context_menu: self._context_menu.popdown()
+        self._context_menu.set_menu_model(view.get_menu_model())
+        area = Gdk.Rectangle()
+        area.x, area.y, area.width, area.height = round(x), round(y), 1, 1
+        self._context_menu.set_pointing_to(area)
+        self._context_menu.popup()
+        return True
+
+    def _drop_box_at(self, x, y):
+        widget = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if widget and not isinstance(widget, TabBox):
+            widget = widget.get_ancestor(TabBox)
+        if widget: return widget
+        horizontal = self.orientation == Gtk.Orientation.HORIZONTAL
+        limit = self.pinned_scrolled_window.get_width() if horizontal else self.pinned_scrolled_window.get_height()
+        return self.pinned_box if (x if horizontal else y) < limit else self.box
+
+    def do_dispose(self):
+        for box in (self.pinned_box, self.box): box.do_dispose()
+        for obj, handler in self._view_handlers: obj.disconnect(handler)
+        if self._context_menu and self._context_menu.get_parent(): self._context_menu.unparent()
+        for widget in self._page_widgets.values(): widget.unbind()
+        self._view_handlers = []
+        self._page_widgets = {}
+        self._view = None
+        if self.get_child(): self.set_child(None)
 
 class TabViewShortcuts(GObject.GEnum):
     NONE = 0
@@ -2481,7 +3658,6 @@ class PopupDialog(Object, GObject.Object):
     def pick(self, *args):
         if self.window and self.window.get_mapped(): return self.window.pick(*args)
         if self.dialog and self.dialog.get_mapped(): return self.dialog.pick(*args)
-        return None
 
     def do_dispose(self):
         self.doing = True
@@ -3828,7 +5004,7 @@ class TagRow(PreferencesRow):
         e.get_widget().tag = w = w.get_ancestor(e.get_widget().get_ancestor(TagRow).tag_class) if w else None
         if not w:
             e.set_actions(Gdk.DragAction.NONE)
-            return None
+            return
         c = Gdk.ContentProvider.new_for_value(w.tag)
         e.set_actions(Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
         e.set_content(c)
@@ -4189,7 +5365,7 @@ class InlineViewSwitcher(ToggleGroup):
     @staticmethod
     def bind(b, v):
         pages = b.get_property("source").get_pages()
-        if not pages: return None
+        if not pages: return
         if type(v) == int: return pages.get_item(v).get_child()
         if not v: return 0
         for n in range(pages.get_n_items()):
@@ -5558,7 +6734,6 @@ class PaintableTask(Object, GObject.Object):
             if error:
                 if Log.paintabletask: print("data_to_paintable error", e)
                 Task.invoke(error, *(data, uri, _async, user_data, media_stream_args, e))
-            return None
 
 class Paintable:
     @staticmethod
@@ -6491,8 +7666,7 @@ def clamp_size(size, w, h):
     return (w, h)
 
 def get_adjacent_items(lst, item):
-    if item not in lst:
-        return None, None
+    if item not in lst: return None, None
     index = lst.index(item)
     previous_item = lst[index - 1] if index > 0 else None
     next_item = lst[index + 1] if index < len(lst) - 1 else None
@@ -6621,10 +7795,10 @@ def format_duration(seconds=0):
     return human_readable_join(parts)
 
 def extract_initials_from_text(text):
-    if not text: return None
+    if not text: return
     text = text.upper().strip()
     normalized = GLib.utf8_normalize(text, -1, GLib.NormalizeMode.DEFAULT_COMPOSE)
-    if normalized is None: return None
+    if normalized is None: return
     initials = normalized[0]
     last_space = normalized.rfind(" ")
     if last_space != -1 and last_space + 1 < len(normalized):
@@ -6708,6 +7882,9 @@ def return_random_negative_500(*_): return GLib.random_int_range(-500, 500)
 def return_random_500(*_): return GLib.random_int_range(0, 500)
 def return_false(*_): return False
 def return_true(*_): return True
+def return_ind_0(i): return i[0]
+def return_ind_1(i): return i[1]
+def queue_resize(i, *args): i.queue_resize()
 def nothing(*_): return
 
 Gio.File.__str__ = file_str
@@ -7043,4 +8220,29 @@ overlay-split-view.collapsed.show-sidebar > revealer > :only-child { background:
 }
 dialog > :first-child { background: var(--window-bg-color); border-radius: 15px; }
 dialog { background: alpha(black, 0.2); transition: all 0.3s; }
+
+tab > box > image.spinner { -gtk-icon-size: 16px; }
+tabbox > tab .tab-close-button { opacity: 0; transition: all 0.3s; border-radius: 100%; min-width: 0px; min-height: 0px; padding: 4px 4px; margin-right: 2px; backdrop-filter: blur(10px); }
+tabbox > tab:hover .tab-close-button,
+tabbox > tab:selected .tab-close-button { opacity: 1; }
+tabbox > tab {
+  margin-left: -3px;
+  border-left: 3px solid transparent;
+  border-top-left-radius: 12px 9px;
+  border-bottom-left-radius: 12px 9px;
+  background-image: linear-gradient(transparent, transparent), none;
+  background-size: 1px 76%, auto;
+  background-position: left center;
+  background-repeat: no-repeat;
+  background-origin: border-box;
+  background-clip: border-box, padding-box;
+  transition: background-color 200ms, background-image 200ms;
+}
+tabbox > tab > box { padding: 0px 4px; border-spacing: 6px; }
+tabbox > tab.dragging { backdrop-filter: blur(10px); }
+tabbox > tab:not(:selected):not(:hover) + tab:not(:selected):not(:hover) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  background-image: linear-gradient(alpha(currentColor, .2), alpha(currentColor, .2)), none;
+}
 """.strip()
