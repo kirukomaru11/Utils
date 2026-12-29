@@ -1835,7 +1835,7 @@ class TabWidget(Object, Gtk.Overlay):
         self._appearance_progress = 1.0
         self._animate_on_insert = False
         self.icon = Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, css_classes=["tab-icon"])
-        self.label = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, xalign=.5, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, hexpand=True, css_classes=["tab-title"])
+        self.label = Gtk.Label(single_line_mode=True, ellipsize=Pango.EllipsizeMode.END, xalign=.5, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, hexpand=True, css_classes=["tab-title"])
         self.get_child().append(self.icon)
         self.get_child().append(self.label)
         self.add_overlay(Button(icon_name="window-close", halign=Gtk.Align.END, valign=Gtk.Align.CENTER, css_classes=["flat", "round", "tab-close-button"], callback=TabWidget.close_clicked))
@@ -8238,7 +8238,7 @@ tabbox > tab {
   background-clip: border-box, padding-box;
   transition: background-color 200ms, background-image 200ms;
 }
-tabbox > tab > box { padding: 0px 4px; border-spacing: 6px; }
+tabbox > tab > box { padding: 0px 4px; border-spacing: 4px; }
 tabbox > tab.dragging { backdrop-filter: blur(10px); }
 tabbox > tab:not(:selected):not(:hover) + tab:not(:selected):not(:hover) {
   border-top-left-radius: 0;
