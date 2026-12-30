@@ -4963,13 +4963,11 @@ class DonutChartLegend(Object, Gtk.Box):
         cr.paint()
 
 class TimedButton(Object, Gtk.Button):
-    rgba = GObject.Property(type=RGBA)
     seconds = GObject.Property(type=int, default=5, minimum=1)
     def __init__(self, callback=False, **kwargs):
         super().__init__(child=Gtk.DrawingArea(), css_classes=["flat", "circular", "timed"], **kwargs)
         if callback:
             self.do_reached = callback
-        if not self.rgba and App.default and hasattr(App.default, "get_style_manager"): App.default.get_style_manager().bind_property("accent-color-rgba", self, "rgba", DEFAULT_BIND)
         self.get_child().set_draw_func(self.__class__.do_draw_func)
         for i in ("sensitive", "visible"): self.connect(f"notify::{i}", self.__class__.changed)
 
@@ -5034,7 +5032,7 @@ class TimedButton(Object, Gtk.Button):
         cr.move_to(cx, cy)
         cr.arc(cx, cy, radius, start, -0.5 * pi + 2.0 * pi)
         cr.close_path()
-        color = self.rgba
+        color = area.get_style_context().get_color()
         cr.set_source_rgba(color.red, color.green, color.blue, color.alpha)
         cr.fill()
 
@@ -7313,15 +7311,16 @@ class App(Object, Gtk.Application):
             self.add_actions(("log", self.__class__.log, "F8"))
             Task.invoke(Log, log=False)
         try:
-            from gi.repository.Adw import StyleManager, init
+            from gi.repository.Adw import init, StyleManager
             init()
-            self.get_style_manager = StyleManager.get_default
-        except: pass
+            style_manager = StyleManager.get_default()
+        except:
+            style_manager = None
         try:
             if "no-portals" in (GLib.getenv("GDK_DEBUG") or "") or theme != Gtk.InterfaceColorScheme.DEFAULT:
                 Gtk.Settings.get_default().set_property("gtk-interface-color-scheme", theme)
-                if hasattr(self, "get_style_manager"): Gtk.Settings.get_default().bind_property("gtk-interface-color-scheme", self.get_style_manager(), "color-scheme", SYNC_BIND, CSS.color_scheme_bind, CSS.color_scheme_bind)
-            elif theme == Gtk.InterfaceColorScheme.DEFAULT and hasattr(self, "get_style_manager"): self.get_style_manager().bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
+                if style_manager: Gtk.Settings.get_default().bind_property("gtk-interface-color-scheme", style_manager, "color-scheme", SYNC_BIND, CSS.color_scheme_bind, CSS.color_scheme_bind)
+            elif theme == Gtk.InterfaceColorScheme.DEFAULT and style_manager: style_manager.bind_property("dark", Gtk.Settings.get_default(), "gtk-interface-color-scheme", DEFAULT_BIND, CSS.dark_bind)
         except Exception as e:
             print("App:", e)
 
@@ -8824,6 +8823,16 @@ class Log(PopupDialog):
             Log.instance.list.append(LogObject(type="out", time=GLib.DateTime.new_now_local(), message=Log.ansi_escape.sub("", text.strip())))
 
 App.UTILS_CSS += """
+:root {
+    --window-bg-color: #fafafb;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --window-bg-color: #222226;
+    }
+}
+
 .log listview { background: none; }
 .log row { padding: 0px; }
 .log row box { padding: 4px; border-spacing: 4px; }
@@ -8934,6 +8943,7 @@ row.entry.has-title.focused placeholder { font-size: 12px;  }
 row.entry .suffixes { border-spacing: 6px; }
 row.entry .suffixes button.flat { background: none; }
 
+button.timed { color: var(--accent-color); }
 button.timed > widget { margin: 8px; }
 .log textview { margin: 6px; }
 
@@ -9012,6 +9022,8 @@ tabbox > tab {
   background-origin: border-box;
   background-clip: border-box, padding-box;
   transition: background-color 200ms, background-image 200ms;
+  min-height: 26px;
+  padding: 4px;
 }
 tabbox > tab > box { padding: 0px 4px; border-spacing: 4px; }
 tabbox > tab.dragging { backdrop-filter: blur(10px); }
@@ -9020,6 +9032,7 @@ tabbox > tab:not(:selected):not(:hover) + tab:not(:selected):not(:hover) {
   border-bottom-left-radius: 0;
   background-image: linear-gradient(alpha(currentColor, .2), alpha(currentColor, .2)), none;
 }
+tabbox { min-height: 34px; padding: 3px 0px; }
 
 taboverview > .child { background: var(--window-bg-color); }
 taboverview > .overview { background: var(--overview-bg-color); }
@@ -9031,4 +9044,8 @@ tabthumbnail overlay > button.circular image { min-width: 0px; min-height: 0px; 
 tabthumbnail overlay picture { background: var(--window-bg-color); }
 tabthumbnail .title { border-spacing: 4px; }
 tabthumbnail image.spinner { -gtk-icon-size: 16px; }
+
+headerbar,
+toolbarview headerbar { min-height: 40px; padding: 0px; }
+dialog > :first-child { background: var(--window-bg-color); }
 """.strip()
