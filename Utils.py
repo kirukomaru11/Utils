@@ -3786,6 +3786,7 @@ class TabBar(Object, Gtk.Revealer):
 
     def _tab_pressed(self, gesture, n_press, x, y):
         self._pressed_tab = self._tab_at(x, y)
+        if self._pressed_tab and self.view and gesture.get_current_button() == Gdk.BUTTON_SECONDARY: self._popup_tab_menu(self._pressed_tab, x, y)
         if self._pressed_tab and self.view and gesture.get_current_button() == Gdk.BUTTON_MIDDLE: gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
     def _tab_released(self, gesture, n_press, x, y):
@@ -3794,8 +3795,6 @@ class TabBar(Object, Gtk.Revealer):
         if not tab or not self.view or not tab.page: return
         button = gesture.get_current_button()
         if button == Gdk.BUTTON_PRIMARY: self.view.set_selected_page(tab.page)
-        if button == Gdk.BUTTON_SECONDARY:
-            self._popup_tab_menu(tab, x, y)
         if button == Gdk.BUTTON_MIDDLE and tab == pressed: self.view.close_page(tab.page)
 
     def _popup_tab_menu(self, tab, x, y):
