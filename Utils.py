@@ -1896,16 +1896,16 @@ class TabView(Stack):
         kwargs.setdefault("tab_page_class", TabPage)
         super().__init__(**kwargs)
         self._store = Gio.ListStore(item_type=self.tab_page_class)
-        if not self.default_icon: self.default_icon = Gio.ThemedIcon.new("adw-tab-icon-missing-symbolic")
+        if not self.default_icon: self.default_icon = Gio.ThemedIcon.new("tab-icon-missing-symbolic")
         self._selection = Gtk.SingleSelection(model=self._store, autoselect=False, can_unselect=True)
         self._selection.connect("selection-changed", self._selection_changed)
         TabView._views.add(self)
 
     def handle_shortcut(self, v, s):
         if Gdk.ModifierType.CONTROL_MASK in s and v in (Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Tab, Gdk.KEY_KP_Tab):
-            if Gdk.ModifierType.SHIFT_MASK in s: self.select_previous_page()
-            else: self.select_next_page()
-            return True
+            if self.selected_page:
+                self.set_selected_page(self.get_nth_page((self._selection.get_selected() + (-1 if Gdk.ModifierType.SHIFT_MASK in s else 1)) % self.n_pages))
+                return True
         if Gdk.ModifierType.CONTROL_MASK in s and v in (Gdk.KEY_KP_Page_Up, Gdk.KEY_Page_Up):
             if Gdk.ModifierType.SHIFT_MASK in s: self.reorder_backward(self.get_selected_page())
             else: self.select_previous_page()
@@ -2149,7 +2149,7 @@ class TabThumbnail(Gtk.Box):
         self.label.set_label(page.title or "")
         self.set_tooltip_text(page.tooltip or None)
         icon = page.icon or view and view.default_icon
-        if icon and "adw-tab-icon-missing-symbolic" in getattr(icon, "get_names", list)(): icon = None
+        if icon and "tab-icon-missing-symbolic" in getattr(icon, "get_names", list)(): icon = None
         TabWidget._toggle(self.icon, "spinner", page.loading)
         if page.loading: self.icon.set_from_icon_name(Spinner.icon)
         elif icon: self.icon.set_from_gicon(icon)
@@ -2704,7 +2704,7 @@ class TabWidget(Object, Gtk.Overlay):
             self.icon.set_from_icon_name(Spinner.icon)
         else:
             icon = self.page.get_icon() or self.bar.view and self.bar.view.get_default_icon()
-            if icon and "adw-tab-icon-missing-symbolic" in getattr(icon, "get_names", list)(): icon = None
+            if icon and "tab-icon-missing-symbolic" in getattr(icon, "get_names", list)(): icon = None
             if icon: self.icon.set_from_gicon(icon)
             else: self.icon.clear()
         self.icon.set_visible(bool(loading or icon))
@@ -4345,7 +4345,7 @@ class PopupDialogButton(Gtk.Button):
 
     @staticmethod
     def root_changed(self, p):
-        if isinstance(PopupDialog.get_root(self), Dialog): self.set_properties(icon_name="adw-external-link-symbolic", tooltip_text="Pop Out")
+        if isinstance(PopupDialog.get_root(self), Dialog): self.set_properties(icon_name="external-link-symbolic", tooltip_text="Pop Out")
         else: self.set_properties(icon_name="edit-undo-symbolic", tooltip_text="Back")
 
 class PopupDialog(Object, GObject.Object):
@@ -5450,7 +5450,7 @@ class LinkRow(ActionRow):
     link = GObject.Property(type=str)
     def __init__(self, **kwargs):
         super().__init__(activatable=True, **kwargs)
-        self.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+        self.add_suffix(Gtk.Image(icon_name="external-link-symbolic"))
         self.bind_property("link", self, "tooltip-text", DEFAULT_BIND)
 
     def do_activate(self): launch(self.link)
@@ -5476,7 +5476,7 @@ class ExpanderRow(PreferencesRow):
         a = ActionRow(selectable=False, activatable=True)
         a.add_css_class("header")
         a.connect("activated", self.__class__.activated)
-        i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="adw-expander-arrow-symbolic")
+        i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="go-forward-symbolic")
         a.add_suffix(i)
         self.bind_property("title", a, "title", DEFAULT_BIND)
         self.bind_property("subtitle", a, "subtitle", DEFAULT_BIND)
@@ -5923,7 +5923,7 @@ class EntryRow(PreferencesRow):
         self.button.connect("notify::has-focus", self.__class__.text_changed)
         self.bind_property("text", self.text_widget.get_buffer(), "text", SYNC_BIND)
         self.connect("notify::text", self.__class__.text_changed)
-        self.apply_button = Button(focus_on_click=False, icon_name="adw-entry-apply", css_classes=["suggested-action", "circular", "apply-button"], callback=self.__class__.button_apply)
+        self.apply_button = Button(focus_on_click=False, icon_name="object-select", css_classes=["suggested-action", "circular", "apply-button"], callback=self.__class__.button_apply)
         self.apply_button.connect("notify::has-focus", self.__class__.text_changed)
         self.box = Gtk.Box(css_classes=["suffixes"], valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
         self.get_child().append(Gtk.Overlay(hexpand=True, child=self.text_widget, valign=Gtk.Align.CENTER))
@@ -8034,7 +8034,7 @@ class TabButton(Bin):
         self.view = self.view
 
     @staticmethod
-    def icon_bind(b, v): return "adw-tab-counter-symbolic" if v else "adw-tab-overflow-symbolic"
+    def icon_bind(b, v): return "tab-counter-symbolic" if v else "tab-overflow-symbolic"
 
     @staticmethod
     def overview_label(b, v): return str(v) if 99 >= v else ""
