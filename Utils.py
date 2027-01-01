@@ -1188,10 +1188,47 @@ class OverlaySplitView(Gtk.Overlay):
             else: self.get_child().set_position(v)
             self.separator.set_visible(self.show_sidebar)
 
-class HeaderBar(Gtk.HeaderBar):
+class HeaderBar(Object, Gtk.WindowHandle):
+    decoration_layout = GObject.Property(type=str)
+
+    @GObject.Property(type=bool, default=True)
+    def show_title_buttons(self): return getattr(self, "_show_title_buttons", True)
+
+    @show_title_buttons.setter
+    def show_title_buttons(self, value):
+        self._show_title_buttons = value
+        for i in ("START", "END"):
+            b = getattr(self, i.lower())
+            if self.show_title_buttons:
+                w = Gtk.WindowControls()
+                w.set_side(getattr(Gtk.PackType, i))
+                b.append(w)
+                self.bind_property("decoration-layout", w, "decoration-layout", DEFAULT_BIND)
+                self.bind_property("use-native-controls", w, "use-native-controls", DEFAULT_BIND)
+                w.bind_property("empty", w, "visible", DEFAULT_BIND)
+            else:
+                for it in b:
+                    if isinstance(i, Gtk.WindowControls): i.unparent()
+
+    use_native_controls = GObject.Property(type=bool, default=False)
+    title_widget = GObject.Property(type=Gtk.Widget)
+
     def __init__(self, **kwargs):
+        kwargs.setdefault("css_name", "headerbar")
+        kwargs.setdefault("child", Gtk.CenterBox(valign=Gtk.Align.CENTER))
+        self.start = Gtk.Box()
+        self.end = Gtk.Box()
         super().__init__(**kwargs)
+        self.get_child().set_properties(start_widget=self.start, end_widget=self.end)
+        self.bind_property("title-widget", self.get_child(), "center-widget", DEFAULT_BIND)
         for i in ("root", "parent", "title-widget"): self.connect(f"notify::{i}", self.__class__.sync_title)
+
+    def pack_start(self, v): self.start.append(v)
+    def pack_end(self, v): self.end.prepend(v)
+
+    def remove(self, v):
+        if v in [i for i in self.start]: self.start.remove(v)
+        if v in [i for i in self.end]: self.end.remove(v)
 
     @staticmethod
     def sync_title(self, *_):
@@ -1203,11 +1240,13 @@ class HeaderBar(Gtk.HeaderBar):
         if self.get_ancestor(NavigationView):
             self.back_button = Button(callback=self.__class__.go_back, tooltip_text="Back", icon_name="go-previous")
             self.binds.append(self.get_ancestor(NavigationView).bind_property("visible-child", self.back_button, "visible", DEFAULT_BIND, self.__class__.page_bind))
-            self.get_first_child().get_child().get_first_child().prepend(self.back_button)
-        p = self.get_ancestor(NavigationView) or self.get_ancestor(Dialog)
+            self.start.prepend(self.back_button)
+        p = self.get_ancestor(NavigationView) or self.get_ancestor(Dialog) or self.get_root()
         if not self.get_title_widget() and p:
-            label = next((i for i in self.get_first_child().get_child() if isinstance(i, Gtk.Label)), None)
-            if not label: return
+            label = self.get_child().get_center_widget()
+            if not label:
+                label = Title()
+                self.get_child().set_center_widget(label)
             if isinstance(p, NavigationView): self.binds.append(p.bind_property("visible-child", label, "label", DEFAULT_BIND, self.__class__.navigation_bind))
             else: self.binds.append(p.bind_property("title", label, "label", DEFAULT_BIND))
 
@@ -1342,6 +1381,7 @@ class Title(Gtk.Label):
             kwargs.setdefault("halign", Gtk.Align.CENTER)
             kwargs.setdefault("css_classes", ["heading"])
             kwargs.setdefault("hexpand", True)
+            kwargs.setdefault("natural_wrap_mode", Gtk.NaturalWrapMode.WORD)
         super().__init__(**kwargs)
         if ellipsize == True: self.bind_property("label", self, "tooltip-text", DEFAULT_BIND, self.__class__.ellipsize_bind)
 
@@ -7315,6 +7355,7 @@ class App(Object, Gtk.Application):
             self.add_actions(("log", self.__class__.log, "F8"))
             Task.invoke(Log, log=False)
         try:
+            if GLib.getenv("NO_ADW"): raise
             from gi.repository.Adw import init, StyleManager
             init()
             style_manager = StyleManager.get_default()
@@ -8796,13 +8837,28 @@ class Log(PopupDialog):
 App.UTILS_CSS += """
 :root {
     --window-bg-color: #fafafb;
+    --dim-opacity: 55%;
+    --card-bg-color: #ffffff; --card-fg-color: rgb(0 0 6 / 80%); --card-shade-color: rgb(0 0 6 / 7%);
+    --blue-1: #99c1f1; --blue-2: #62a0ea; --blue-3: #3584e4; --blue-4: #1c71d8; --blue-5: #1a5fb4;
+    --green-1: #8ff0a4; --green-2: #57e389; --green-3: #33d17a; --green-4: #2ec27e; --green-5: #26a269;
+    --yellow-1: #f9f06b; --yellow-2: #f8e45c; --yellow-3: #f6d32d; --yellow-4: #f5c211; --yellow-5: #e5a50a;
+    --orange-1: #ffbe6f; --orange-2: #ffa348; --orange-3: #ff7800; --orange-4: #e66100; --orange-5: #c64600;
+    --red-1: #f66151; --red-2: #ed333b; --red-3: #e01b24; --red-4: #c01c28; --red-5: #a51d2d;
+    --purple-1: #dc8add; --purple-2: #c061cb; --purple-3: #9141ac; --purple-4: #813d9c; --purple-5: #613583;
+    --brown-1: #cdab8f; --brown-2: #b5835a; --brown-3: #986a44; --brown-4: #865e3c; --brown-5: #63452c;
+    --light-1: #ffffff; --light-2: #f6f5f4; --light-3: #deddda; --light-4: #c0bfbc; --light-5: #9a9996;
+    --dark-1: #77767b; --dark-2: #5e5c64; --dark-3: #3d3846; --dark-4: #241f31; --dark-5: #000000;
 }
 
 @media (prefers-color-scheme: dark) {
     :root {
         --window-bg-color: #222226;
+        --card-bg-color: rgb(255 255 255 / 8%); --card-fg-color: #ffffff; --card-shade-color: rgb(255 255 255 / 8%);
     }
 }
+
+headerbar > box > box { border-spacing: 6px; padding: 0px 6px; }
+toolbarview > revealer > box { padding: 3px 0px; }
 
 button {
     outline: 0 solid transparent;
@@ -9022,7 +9078,4 @@ tabthumbnail overlay > button.circular image { min-width: 0px; min-height: 0px; 
 tabthumbnail overlay picture { background: var(--window-bg-color); }
 tabthumbnail .title { border-spacing: 4px; }
 tabthumbnail image.spinner { -gtk-icon-size: 16px; }
-
-headerbar,
-toolbarview headerbar { min-height: 40px; padding: 0px; }
 """.strip()
