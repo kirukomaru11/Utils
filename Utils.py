@@ -5119,7 +5119,7 @@ class Masonry(Object, Gtk.Widget):
     def add(self, child): self.append(child)
 
     def remove(self, child):
-        if child not in self.children: return
+        if child not in self.children: return child.unparent()
         self.children.remove(child)
         child.unparent()
 
