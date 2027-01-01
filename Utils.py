@@ -7315,7 +7315,7 @@ class App(Object, Gtk.Application):
             self.add_actions(("log", self.__class__.log, "F8"))
             Task.invoke(Log, log=False)
         try:
-            from gi.repository.Adw import init, StyleManager
+            from gi.repository.Adw import init, StyleManagere
             init()
             style_manager = StyleManager.get_default()
         except:
