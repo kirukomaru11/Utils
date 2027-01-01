@@ -1091,6 +1091,72 @@ class ToolbarView(Object, Gtk.Widget):
     def get_top_bars(self): return list(self.top_bar)
     def get_bottom_bars(self): return list(self.bottom_bar)
 
+class ToolbarFullscreen(ToolbarView):
+    def __init__(self, default=False, **kwargs):
+        super().__init__(**kwargs)
+        self.connect("notify::root", self.__class__.root_changed)
+        self.fullscreen = default
+        self.contains_pointer = False
+        for i in (self.top_bar, self.bottom_bar):
+            i = i.get_parent()
+            i.connect("notify::reveal-child", self.__class__.reveal_child_changed)
+            i.connect("notify::child-revealed", self.__class__.child_revealed_changed)
+            i.set_property("height-request", 1)
+            e = Gtk.EventControllerMotion(propagation_limit=Gtk.PropagationLimit.NONE, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            e.connect("notify::contains-pointer", self.__class__.revealer_contains)
+            i.add_controller(e)
+        if default: self.fu()
+        else: self.un()
+        Task.invoke(self.__class__.root_changed, self)
+
+    @staticmethod
+    def reveal_child_changed(w, *_):
+        if w.get_reveal_child(): w.add_css_class("active")
+
+    @staticmethod
+    def child_revealed_changed(w, *_):
+        if not w.get_child_revealed(): w.remove_css_class("active")
+
+    @staticmethod
+    def root_changed(w, p=None):
+        if getattr(w, "_root", None): w._root.disconnect(w.root_connect)
+        w._root = w.get_root()
+        if w._root:
+            w.root_connect = w._root.connect("notify::focus-widget", ToolbarFullscreen.focus_changed, w)
+
+    @staticmethod
+    def focus_changed(w, p, toolbar):
+        if toolbar.contains_pointer or not toolbar.fullscreen or not toolbar.get_mapped(): return
+        f = w.get_focus()
+        c = toolbar.get_content()
+        v = f and f.is_ancestor(toolbar) and not (c and (f == c or f.is_ancestor(c)))
+        toolbar.set_properties(reveal_top_bars=v, reveal_bottom_bars=v)
+
+    @staticmethod
+    def revealer_contains(e, p=None):
+        r = e.get_widget()
+        if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes() or not r.get_child().get_first_child(): return
+        t = r.get_ancestor(ToolbarView)
+        t.contains_pointer = v = e.get_property("contains-pointer")
+        if not v and t.get_root().get_focus():
+            v = t.get_root().get_focus().is_ancestor(r)
+        t.set_properties(reveal_top_bars=v, reveal_bottom_bars=v)
+
+    def fu(self):
+        self.fullscreen = True
+        self.set_properties(extend_content_to_bottom_edge=True, extend_content_to_top_edge=True, reveal_top_bars=False, reveal_bottom_bars=False)
+        for i in (self.top_bar, self.bottom_bar):
+            i.set_visible(False)
+            i.get_parent().add_css_class("dark-blur-background")
+            GLib.timeout_add(250, i.set_visible, True)
+        if self.get_root(): self.get_root().add_css_class("toolbar-fullscreen")
+
+    def un(self):
+        self.fullscreen = False
+        for i in (self.top_bar, self.bottom_bar): i.get_parent().remove_css_class("dark-blur-background")
+        if self.get_root(): self.get_root().remove_css_class("toolbar-fullscreen")
+        self.set_properties(extend_content_to_bottom_edge=False, extend_content_to_top_edge=False, reveal_top_bars=True, reveal_bottom_bars=True)
+
 class Stack(Object, Gtk.Stack):
     def add_titled_with_icon(self, child, name, title, icon):
         page = self.add_titled(child, name, title)
@@ -1793,11 +1859,11 @@ class Window(Object, Gtk.ApplicationWindow):
             a = a.get_state().unpack()
         if hasattr(self, "wide") and hasattr(self, "narrow"):
             for i in (self.wide, self.narrow):
-                if a: ToolbarFullscreen.fu(i)
-                else: ToolbarFullscreen.un(i)
+                if a: i.fu()
+                else: i.un()
         elif hasattr(self, "toolbar"):
-            if a: ToolbarFullscreen.fu(self.toolbar)
-            else: ToolbarFullscreen.un(self.toolbar)
+            if a: self.toolbar.fu()
+            else: self.toolbar.un()
 
     @staticmethod
     def draw_drag_update(e, x, y):
@@ -1860,7 +1926,21 @@ class TabPage(Bin):
     def __init__(self, child=None, **kwargs):
         kwargs.setdefault("css_name", "tab")
         super().__init__(child=child, **kwargs)
+        self.connect("notify::title", self.__class__.title_changed)
+        self.connect("notify::tooltip", self.__class__.tooltip_changed)
+        self.title_changed()
         self._paintable = Gtk.WidgetPaintable.new(self)
+
+    def title_changed(self, *_):
+        if self.tooltip and not getattr(self, "tooltip_default", False): return
+        self.tooltip_default = True
+        self.changing = True
+        self.tooltip = self.title
+        self.changing = False
+
+    def tooltip_changed(self, *_):
+        if getattr(self, "changing", False): return
+        self.tooltip_default = False
 
     def invalidate_thumbnail(self):
         self._image = None
@@ -8126,70 +8206,6 @@ class Progress:
         p.pulse()
         if hasattr(p, "task"): return True
         else: Progress.stop(p)
-
-class ToolbarFullscreen:
-    def __init__(self, w, default=False):
-        w.connect("notify::root", self.__class__.root_changed)
-        w.fullscreen = default
-        w.contains_pointer = False
-        for i in (w.top_bar, w.bottom_bar):
-            i = i.get_parent()
-            i.connect("notify::reveal-child", self.__class__.reveal_child_changed)
-            i.connect("notify::child-revealed", self.__class__.child_revealed_changed)
-            i.set_property("height-request", 1)
-            e = Gtk.EventControllerMotion(propagation_limit=Gtk.PropagationLimit.NONE, propagation_phase=Gtk.PropagationPhase.CAPTURE)
-            e.connect("notify::contains-pointer", self.__class__.revealer_contains)
-            i.add_controller(e)
-        if default: self.__class__.fu(w)
-        else: self.__class__.un(w)
-        Task.invoke(self.__class__.root_changed, w)
-
-    @staticmethod
-    def reveal_child_changed(w, *_):
-        if w.get_reveal_child(): w.add_css_class("active")
-
-    @staticmethod
-    def child_revealed_changed(w, *_):
-        if not w.get_child_revealed(): w.remove_css_class("active")
-
-    @staticmethod
-    def root_changed(w, p=None):
-        if getattr(w, "_root", None): w._root.disconnect(w.root_connect)
-        w._root = w.get_root()
-        if w._root:
-            w.root_connect = w._root.connect("notify::focus-widget", ToolbarFullscreen.focus_changed, w)
-
-    @staticmethod
-    def focus_changed(w, p, toolbar):
-        if toolbar.contains_pointer or not toolbar.fullscreen or not toolbar.get_mapped(): return
-        f = w.get_focus()
-        c = toolbar.get_content()
-        v = f and f.is_ancestor(toolbar) and not (c and (f == c or f.is_ancestor(c)))
-        toolbar.set_properties(reveal_top_bars=v, reveal_bottom_bars=v)
-
-    @staticmethod
-    def revealer_contains(e, p=None):
-        r = e.get_widget()
-        if not r.get_root() or not "toolbar-fullscreen" in r.get_root().get_css_classes() or not r.get_child().get_first_child(): return
-        t = r.get_ancestor(ToolbarView)
-        t.contains_pointer = v = e.get_property("contains-pointer")
-        if not v and t.get_root().get_focus():
-            v = t.get_root().get_focus().is_ancestor(r)
-        t.set_properties(reveal_top_bars=v, reveal_bottom_bars=v)
-
-    @staticmethod
-    def fu(t):
-        t.fullscreen = True
-        for i in (t.top_bar, t.bottom_bar): i.get_parent().add_css_class("dark-blur-background")
-        if t.get_root(): t.get_root().add_css_class("toolbar-fullscreen")
-        t.set_properties(extend_content_to_bottom_edge=True, extend_content_to_top_edge=True, reveal_top_bars=False, reveal_bottom_bars=False)
-
-    @staticmethod
-    def un(t):
-        t.fullscreen = False
-        for i in (t.top_bar, t.bottom_bar): i.get_parent().remove_css_class("dark-blur-background")
-        if t.get_root(): t.get_root().remove_css_class("toolbar-fullscreen")
-        t.set_properties(extend_content_to_bottom_edge=False, extend_content_to_top_edge=False, reveal_top_bars=True, reveal_bottom_bars=True)
 
 class Spawner:
     host = None
