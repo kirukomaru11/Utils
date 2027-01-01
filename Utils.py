@@ -5479,7 +5479,7 @@ class ExpanderRow(PreferencesRow):
         a = ActionRow(selectable=False, activatable=True)
         a.add_css_class("header")
         a.connect("activated", self.__class__.activated)
-        i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="go-forward-symbolic")
+        i = Gtk.Image(css_classes=["expander-row-arrow"], icon_name="go-up-symbolic")
         a.add_suffix(i)
         self.bind_property("title", a, "title", DEFAULT_BIND)
         self.bind_property("subtitle", a, "subtitle", DEFAULT_BIND)
@@ -7315,7 +7315,7 @@ class App(Object, Gtk.Application):
             self.add_actions(("log", self.__class__.log, "F8"))
             Task.invoke(Log, log=False)
         try:
-            from gi.repository.Adw import init, StyleManagere
+            from gi.repository.Adw import init, StyleManager
             init()
             style_manager = StyleManager.get_default()
         except:
