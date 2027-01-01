@@ -5887,6 +5887,10 @@ class TagRow(PreferencesRow):
         self.wrapbox.append(self.new)
         self.take_focus()
 
+    def grab_focus(self):
+        if self.button.get_mapped(): self.button.grab_focus()
+        elif self.wrapbox.get_last_child(): self.wrapbox.get_last_child().grab_focus()
+
     def take_focus(self):
         if self.prompt and self.prompt.get_mapped(): self.prompt.get_extra_child().grab_focus()
         elif self.get_mapped(): self.grab_focus()
