@@ -4234,7 +4234,7 @@ class Autocomplete(Object, Gtk.Popover):
     text_activate_function = GObject.Property(type=object)
 
     def __init__(self, text, select=None, text_activate=None, row_activate=None, complete=None, model=None, factory=None, hexpand=True, max_content_width=-1, max_content_height=400):
-        super().__init__(child=ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.EXTERNAL, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True, propagate_natural_width=True, max_content_width=max_content_width, max_content_height=max_content_height, hexpand=hexpand), can_focus=False, has_arrow=False, autohide=False, hexpand=hexpand)
+        super().__init__(child=ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.EXTERNAL, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, max_content_width=max_content_width, max_content_height=max_content_height, hexpand=hexpand), can_focus=False, has_arrow=False, autohide=False, hexpand=hexpand)
         self.select_function = self.__class__.default_select if select == True else select
         self.text_activate_function= text_activate
         self.row_activate_function = row_activate or self.__class__.default_row_activate
@@ -4527,7 +4527,7 @@ class ShortcutsDialog(PopupDialog):
     search = GObject.Property(type=str)
     def __init__(self, shortcuts, **kwargs):
         self.groups_page = GroupsPage()
-        overlay = Gtk.Overlay(child=ScrolledWindow(propagate_natural_height=True, propagate_natural_width=True, child=self.groups_page))
+        overlay = Gtk.Overlay(child=ScrolledWindow(child=self.groups_page))
         self.status = StatusPage(visible=False)
         overlay.add_overlay(self.status)
         toolbar = ToolbarView(content=overlay)
@@ -5052,6 +5052,8 @@ class ScrolledWindow(Object, Gtk.ScrolledWindow):
 
     def __init__(self, **kwargs):
         kwargs.setdefault("focusable", True)
+        kwargs.setdefault("propagate_natural_height", True)
+        kwargs.setdefault("propagate_natural_width", True)
         super().__init__(**kwargs)
         self.animations, self.pointer = {}, (0, 0)
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
@@ -5092,7 +5094,7 @@ class ScrolledWindow(Object, Gtk.ScrolledWindow):
         amount = a.get_upper() if v in (Gdk.KEY_Home, Gdk.KEY_End) else a.get_page_increment() if v in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down) or Gdk.ModifierType.SHIFT_MASK in s else a.get_step_increment()
         return self.scroll_by(a, sign * amount)
 
-class MasonryGrid(Object, Gtk.Widget):
+class Masonry(Object, Gtk.Widget):
     max_columns = GObject.Property(type=int, default=4, minimum=1)
     spacing = GObject.Property(type=int, default=10, minimum=0)
 
@@ -5154,26 +5156,6 @@ class MasonryGrid(Object, Gtk.Widget):
         for child, _, x, y, w, h in self.arrange(width)[0]: child.allocate(w, h, -1, Gsk.Transform.new().translate(Graphene.Point().init(x, y)))
 
     def do_dispose(self): self.remove_all()
-
-class Masonry(ScrolledWindow):
-    view = GObject.Property(type=MasonryGrid)
-    max_columns = GObject.Property(type=int, default=4, minimum=1)
-
-    def __init__(self, children=None, **kwargs):
-        view = MasonryGrid(children)
-        kwargs.setdefault("hexpand", True)
-        kwargs.setdefault("hscrollbar_policy", Gtk.PolicyType.NEVER)
-        kwargs.setdefault("propagate_natural_height", True)
-        kwargs.setdefault("propagate_natural_width", True)
-        super().__init__(child=Gtk.Viewport(child=view, vscroll_policy=Gtk.ScrollablePolicy.NATURAL), **kwargs)
-        self.view = view
-        self.bind_property("max-columns", view, "max-columns", DEFAULT_BIND)
-        for i in ("insert", "append", "prepend", "add", "remove", "remove_all", "get_first_child", "get_last_child", "__iter__"): setattr(self, i, getattr(view, i))
-
-    @staticmethod
-    def on_key_pressed(e, v, kc, s):
-        if v in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right) and e.get_widget().view.get_focus_child(): return False
-        return ScrolledWindow.on_key_pressed(e, v, kc, s)
 
 class RowsGroup(Object, Gtk.Box):
     header_suffix = GObject.Property(type=Gtk.Widget)
