@@ -1827,6 +1827,19 @@ class TabPage(Bin):
         if self.get_parent(): self.get_parent().queue_allocate()
 
 class TabView(Stack):
+    default_shortcuts = {
+        "Next Page": "<primary>Tab <primary>Page_Down",
+        "Previous Page": "<primary><shift>Tab <primary>Page_Up",
+        "First Page": "<primary>Home",
+        "Last Page": "<primary>End",
+        "Shift Page Up": "<primary><shift>Page_Up",
+        "Shift Page Down": "<primary><shift>Page_Down",
+        "Shift Page Home": "<primary><shift>Home",
+        "Shift Page End": "<primary><shift>End",
+        "Switch to Page 1-9": "<alt>1...9",
+        "Switch to Page 10": "<alt>0",
+    }
+
     from weakref import WeakSet
     _views = WeakSet()
     _selected = None
@@ -2445,7 +2458,7 @@ class TabOverview(Object, Gtk.Widget):
         grids = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         grids.append(self._pinned_grid)
         grids.append(self._grid)
-        overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(child=Gtk.Viewport(child=grids, scroll_to_focus=True), hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True), vexpand=True)
+        overlay = Gtk.Overlay(child=ScrolledWindow(child=Gtk.Viewport(child=grids, scroll_to_focus=True), hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True), vexpand=True)
         self._status = StatusPage(can_target=False, visible=False)
         box = Gtk.Box()
         for i in (Gtk.Image(icon_name="tab-new-symbolic"), Gtk.Label(label="New Tab")): box.append(i)
@@ -3695,7 +3708,7 @@ class TabBar(Object, Gtk.Revealer):
         for i in (self.pinned_box, self.box, self.get_child()): self.bind_property("orientation", i, "orientation", SYNC_BIND)
         windows = []
         for box, natural in ((self.pinned_box, True), (self.box, False)):
-            window = Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_width=natural, propagate_natural_height=natural, kinetic_scrolling=True)
+            window = ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_width=natural, propagate_natural_height=natural, kinetic_scrolling=True)
             scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.KINETIC, propagation_phase=Gtk.PropagationPhase.CAPTURE)
             scroll.connect("scroll", box._on_scroll)
             window.add_controller(scroll)
@@ -4221,7 +4234,7 @@ class Autocomplete(Object, Gtk.Popover):
     text_activate_function = GObject.Property(type=object)
 
     def __init__(self, text, select=None, text_activate=None, row_activate=None, complete=None, model=None, factory=None, hexpand=True, max_content_width=-1, max_content_height=400):
-        super().__init__(child=Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.EXTERNAL, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True, propagate_natural_width=True, max_content_width=max_content_width, max_content_height=max_content_height, hexpand=hexpand), can_focus=False, has_arrow=False, autohide=False, hexpand=hexpand)
+        super().__init__(child=ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.EXTERNAL, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True, propagate_natural_width=True, max_content_width=max_content_width, max_content_height=max_content_height, hexpand=hexpand), can_focus=False, has_arrow=False, autohide=False, hexpand=hexpand)
         self.select_function = self.__class__.default_select if select == True else select
         self.text_activate_function= text_activate
         self.row_activate_function = row_activate or self.__class__.default_row_activate
@@ -4514,7 +4527,7 @@ class ShortcutsDialog(PopupDialog):
     search = GObject.Property(type=str)
     def __init__(self, shortcuts, **kwargs):
         self.groups_page = GroupsPage()
-        overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(propagate_natural_height=True, propagate_natural_width=True, child=self.groups_page))
+        overlay = Gtk.Overlay(child=ScrolledWindow(propagate_natural_height=True, propagate_natural_width=True, child=self.groups_page))
         self.status = StatusPage(visible=False)
         overlay.add_overlay(self.status)
         toolbar = ToolbarView(content=overlay)
@@ -4604,7 +4617,7 @@ class AboutDialog(PopupDialog):
     def __init__(self, **kwargs):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START)
         view = NavigationView()
-        toolbar = ToolbarView(content=Gtk.ScrolledWindow(css_classes=["main-page"], child=box))
+        toolbar = ToolbarView(content=ScrolledWindow(css_classes=["main-page"], child=box))
         super().__init__(content_height=570, content_width=360, content=view, window_kwargs={"hide_on_close": True}, **kwargs)
         view.add(child=toolbar, title="About")
         self.add_css_class("about")
@@ -5033,123 +5046,134 @@ class TimedButton(Object, Gtk.Button):
         cr.set_source_rgba(color.red, color.green, color.blue, color.alpha)
         cr.fill()
 
-class MasonryColumn(Gtk.Box):
-    def __init__(self): super().__init__(orientation=Gtk.Orientation.VERTICAL, css_name="column", valign=Gtk.Align.START)
+class ScrolledWindow(Object, Gtk.ScrolledWindow):
+    shortcuts = {"Move Up": "w Up", "Move Down": "s Down", "Move Left": "a Left", "Move Right": "d Right"}
+    moves = {Gdk.KEY_a: (True, -1), Gdk.KEY_Left: (True, -1), Gdk.KEY_d: (True, 1), Gdk.KEY_Right: (True, 1), Gdk.KEY_w: (False, -1), Gdk.KEY_Up: (False, -1), Gdk.KEY_s: (False, 1), Gdk.KEY_Down: (False, 1), Gdk.KEY_Page_Up: (False, -1), Gdk.KEY_Page_Down: (False, 1), Gdk.KEY_Home: (False, -1), Gdk.KEY_End: (False, 1)}
 
-    def reorder(box, desired):
-        previous = None
-        for widget in desired:
-            if widget.get_parent() != box:
-                if widget.get_parent(): widget.unparent()
-                box.insert_child_after(widget, previous)
-            elif widget.get_prev_sibling() != previous:
-                box.reorder_child_after(widget, previous)
-            previous = widget
+    def __init__(self, **kwargs):
+        kwargs.setdefault("focusable", True)
+        super().__init__(**kwargs)
+        self.animations, self.pointer = {}, (0, 0)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", self.__class__.on_scroll)
+        motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        for i in ("enter", "motion"): motion.connect(i, self.__class__.on_motion)
+        key = Gtk.EventControllerKey()
+        key.connect("key-pressed", self.__class__.on_key_pressed)
+        for i in (scroll, motion, key): self.add_controller(i)
 
-class Masonry(Object, Gtk.ScrolledWindow):
-    view = GObject.Property(type=Gtk.Box)
-    children = GObject.Property(type=object)
+    def scroll_by(self, adjustment, delta):
+        animation = self.animations.get(adjustment)
+        if not animation: animation = self.animations[adjustment] = TimedAnimation(widget=self, duration=200, target=adjustment.set_value)
+        start = animation.value_to if animation._running else adjustment.get_value()
+        end = max(adjustment.get_lower(), min(start + delta, adjustment.get_upper() - adjustment.get_page_size()))
+        if end == start: return False
+        animation.set_properties(value_from=adjustment.get_value(), value_to=end)
+        animation.play()
+        return True
+
+    @staticmethod
+    def on_motion(e, x, y): e.get_widget().pointer = (x, y)
+
+    @staticmethod
+    def on_scroll(e, x, y):
+        self, state = e.get_widget(), e.get_current_event_state()
+        w = self.pick(*self.pointer, Gtk.PickFlags.DEFAULT)
+        if e.get_unit() != Gdk.ScrollUnit.WHEEL or not w or w.get_ancestor(ScrolledWindow) != self: return False
+        if Gdk.ModifierType.SHIFT_MASK in state: x, y = y, x
+        return any([self.scroll_by(a, d * a.get_page_size() ** (2 / 3)) for a, d in ((self.get_hadjustment(), x), (self.get_vadjustment(), y)) if d])
+
+    @staticmethod
+    def on_key_pressed(e, v, kc, s):
+        self, v = e.get_widget() if isinstance(e.get_widget(), ScrolledWindow) else e.get_widget().get_ancestor(ScrolledWindow), Gdk.keyval_to_lower(v)
+        if v not in self.moves or s & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK): return False
+        horizontal, sign = self.moves[v]
+        a = self.get_hadjustment() if horizontal else self.get_vadjustment()
+        amount = a.get_upper() if v in (Gdk.KEY_Home, Gdk.KEY_End) else a.get_page_increment() if v in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down) or Gdk.ModifierType.SHIFT_MASK in s else a.get_step_increment()
+        return self.scroll_by(a, sign * amount)
+
+class MasonryGrid(Object, Gtk.Widget):
+    max_columns = GObject.Property(type=int, default=4, minimum=1)
+    spacing = GObject.Property(type=int, default=10, minimum=0)
+
+    def __init__(self, children=None, **kwargs):
+        kwargs.setdefault("css_name", "masonry")
+        super().__init__(**kwargs)
+        self.children = []
+        for i in ("max-columns", "spacing"): self.connect(f"notify::{i}", queue_resize)
+        for i in children or []: self.append(i)
+
     def __iter__(self):
         for i in self.children: yield i
 
+    def insert(self, child, position):
+        if child in self.children: return
+        if child.get_parent(): child.unparent()
+        self.children.insert(position, child)
+        child.set_parent(self)
+
+    def append(self, child): self.insert(child, len(self.children))
+    def prepend(self, child): self.insert(child, 0)
+    def add(self, child): self.append(child)
+
+    def remove(self, child):
+        if child not in self.children: return
+        self.children.remove(child)
+        child.unparent()
+
+    def remove_all(self):
+        for i in self.children[:]: self.remove(i)
+
+    def get_first_child(self): return self.children[0] if self.children else None
+    def get_last_child(self): return self.children[-1] if self.children else None
+
+    def arrange(self, width):
+        n = min(self.max_columns, max(2, (width - 1) // 600 + 2))
+        column = max(1, (width - self.spacing * (n - 1)) // n)
+        heights, items = [0] * n, []
+        for child in self.children:
+            if not child.should_layout(): continue
+            w = max(column, child.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+            h = child.measure(Gtk.Orientation.VERTICAL, w)[1]
+            i = heights.index(min(heights))
+            items.append((child, i, i * (column + self.spacing), heights[i], w, h))
+            heights[i] += h + self.spacing
+        return items, max(0, max(heights) - self.spacing)
+
+    def do_get_request_mode(self): return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.VERTICAL:
+            height = self.arrange(for_size if for_size >= 0 else self.do_measure(Gtk.Orientation.HORIZONTAL, -1)[1])[1]
+            return height, height, -1, -1
+        sizes = [i.measure(orientation, -1) for i in self.children if i.should_layout()]
+        minimum, natural = (n * max((i[index] for i in sizes), default=0) + self.spacing * (n - 1) for index, n in enumerate((min(2, self.max_columns), self.max_columns)))
+        return minimum, max(minimum, natural), -1, -1
+
+    def do_size_allocate(self, width, height, baseline):
+        for child, _, x, y, w, h in self.arrange(width)[0]: child.allocate(w, h, -1, Gsk.Transform.new().translate(Graphene.Point().init(x, y)))
+
+    def do_dispose(self): self.remove_all()
+
+class Masonry(ScrolledWindow):
+    view = GObject.Property(type=MasonryGrid)
+    max_columns = GObject.Property(type=int, default=4, minimum=1)
+
     def __init__(self, children=None, **kwargs):
-        view = Gtk.Box(css_name="view", homogeneous=True)
-        for _ in range(4): view.append(MasonryColumn())
-        kwargs.setdefault("css_name", "masonry")
-        kwargs.setdefault("focusable", True)
+        view = MasonryGrid(children)
         kwargs.setdefault("hexpand", True)
         kwargs.setdefault("hscrollbar_policy", Gtk.PolicyType.NEVER)
         kwargs.setdefault("propagate_natural_height", True)
         kwargs.setdefault("propagate_natural_width", True)
         super().__init__(child=Gtk.Viewport(child=view, vscroll_policy=Gtk.ScrollablePolicy.NATURAL), **kwargs)
-        self.children = children or []
         self.view = view
-        self.check_layout()
+        self.bind_property("max-columns", view, "max-columns", DEFAULT_BIND)
+        for i in ("insert", "append", "prepend", "add", "remove", "remove_all", "get_first_child", "get_last_child", "__iter__"): setattr(self, i, getattr(view, i))
 
-    def check_layout(self):
-        if getattr(self, "repositioning", False): return
-        w = self.get_width()
-        columns = 2 if 600 >= w else 3 if 1200 >= w else 4
-        columns_widgets = [i for i in self.view]
-        column_width = self.view.get_first_child().get_width()
-        for n, i in enumerate(self.view): i.set_visible(columns >= n + 1)
-        d = dict((str(i + 1), [0, columns_widgets[i], [], [it for it in columns_widgets[i]]]) for i in range(columns))
-        for i in self.children:
-            width, height = i.get_width(), i.get_height()
-            s = max(1, column_width) / max(1, width)
-            width, height = int(width * s), int(height * s)
-            column = "1"
-            for it in d:
-                if it == column: continue
-                if d[column][0] > d[it][0]:
-                    column = it
-            d[column][0] += height
-            d[column][2].append(i)
-        do = False
-        for v in d.values():
-            if len(v[2]) != len(v[3]):
-                do = True
-                break
-            for n, i in enumerate(v[3]):
-                if not i in v[2] or n != v[2].index(i):
-                    do = True
-                    break
-        if do:
-            self.repositioning = True
-            if Task.current() == Task.main(): self.do_layout(d)
-            else: Task.invoke(self.do_layout, d)
-
-    def do_layout(self, d):
-        for v in d.values(): v[1].reorder(v[2])
-        self.repositioning = False
-
-    def do_dispose(self):
-        if self.children:
-            for i in self.children: Task.invoke(i.unparent)
-        for i in ("children", "view",): Task.invoke(setattr, self, i, None)
-
-    def get_first_child(self): return self.children[0] if self.children else None
-
-    def get_last_child(self): return self.children[-1] if self.children else None
-
-    def do_size_allocate(self, w, h, b):
-        Gtk.ScrolledWindow.do_size_allocate(self, w, h, b)
-        self.check_layout()
-
-    def append(self, child):
-        if not child in self.children: self.children.append(child)
-        self.check_layout()
-
-    def prepend(self, child):
-        if not child in self.children: self.children.insert(0, child)
-        self.check_layout()
-
-    def add(self, child): self.append(child)
-
-    def remove(self, child):
-        if child in self.children: self.children.remove(child)
-        if child.get_ancestor(Masonry) == self: child.unparent()
-        self.check_layout()
-
-    def reposition_after(self, child): pass
-
-    def remove_all(self):
-        for i in self.children: i.unparent()
-        self.children = []
-        self.check_layout()
-
-    def get_direction_child(self, w, d):
-        if d in (Gtk.DirectionType.UP, Gtk.DirectionType.DOWN): return w.get_prev_sibling() if d == Gtk.DirectionType.UP else w.get_next_sibling()
-        else: return get_adjacent_items(self.children, w)[0 if d in (Gtk.DirectionType.TAB_BACKWARD, Gtk.DirectionType.LEFT) else 1]
-
-    def do_focus(self, d):
-        for i in self.view:
-            if i.get_focus_child():
-                w = self.get_direction_child(i.get_focus_child(), d)
-                if w:
-                    w.grab_focus()
-                    return True
-        return Gtk.ScrolledWindow.do_focus(self, d)
+    @staticmethod
+    def on_key_pressed(e, v, kc, s):
+        if v in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right) and e.get_widget().view.get_focus_child(): return False
+        return ScrolledWindow.on_key_pressed(e, v, kc, s)
 
 class RowsGroup(Object, Gtk.Box):
     header_suffix = GObject.Property(type=Gtk.Widget)
@@ -5197,7 +5221,7 @@ class RowsGroup(Object, Gtk.Box):
     @staticmethod
     def sync_header(self, *_): self.header.set_visible(bool(self.title or self.description or self.header_suffix))
 
-class GroupsPage(Gtk.ScrolledWindow):
+class GroupsPage(ScrolledWindow):
     def __iter__(self):
         for i in self.get_child().get_child(): yield i
 
@@ -6298,10 +6322,11 @@ class Picture(Object, Gtk.Widget, Gtk.Scrollable):
     @staticmethod
     def on_key_pressed(e, v, kc, s):
         self = e.get_widget()
-        if not Gdk.ModifierType.SHIFT_MASK in s and v in (Gdk.KEY_w, Gdk.KEY_s, Gdk.KEY_Up, Gdk.KEY_Down):
+        h = (Gdk.KEY_W, Gdk.KEY_S, Gdk.KEY_w, Gdk.KEY_s, Gdk.KEY_Up, Gdk.KEY_Down)
+        if not Gdk.ModifierType.SHIFT_MASK in s and v in h:
             self.do_zoom(1 if v in (Gdk.KEY_s, Gdk.KEY_Down) else -1, f=1.3)
             return True
-        if self.get_parent(): return handle_scroll(self.get_parent(), v, s, page=False)
+        return ScrolledWindow.on_key_pressed(e, v, kc, Gdk.ModifierType.NO_MODIFIER_MASK if v in h else s)
 
     def do_size_allocate(self, w, h, b):
         if self.best_fit:
@@ -7077,7 +7102,7 @@ class Media(Object, Gtk.Overlay):
     avatar = GObject.Property(type=Avatar)
     picture = GObject.Property(type=Gtk.Widget)
     controls = GObject.Property(type=MediaControls)
-    scrolled_window = GObject.Property(type=Gtk.ScrolledWindow)
+    scrolled_window = GObject.Property(type=ScrolledWindow)
     media_stream = GObject.Property(type=Gdk.Paintable)
 
     def __init__(self, zoom=False, avatar=False, controls=True, **kwargs):
@@ -7091,7 +7116,7 @@ class Media(Object, Gtk.Overlay):
             self.avatar = Avatar() if type(avatar) == bool else avatar
         elif zoom:
             self.picture = Picture()
-            self.scrolled_window = Gtk.ScrolledWindow(child=self.picture)
+            self.scrolled_window = ScrolledWindow(child=self.picture)
         else:
             self.picture = Gtk.Picture()
         self.connect("notify::media-stream", self.__class__.update_child)
@@ -7113,7 +7138,7 @@ class Media(Object, Gtk.Overlay):
         Task.invoke(self.set_child, None)
         for i in ("media_stream", "scrolled_window", "controls", "picture"): Task.invoke(setattr, self, i, None)
 
-    def grab_focus(self):
+    def do_grab_focus(self):
         if self.controls: Task.invoke(self.controls.grab_focus)
         elif self.picture: Task.invoke(self.picture.grab_focus)
         elif self.avatar: Task.invoke(self.avatar.grab_focus)
@@ -8356,40 +8381,6 @@ class Install:
             for i in symbolic: copy(Path(folder, i), Path(icons_folder, "symbolic", "actions", i))
             for i in normal: copy(Path(folder, i), Path(icons_folder, "scalable", "actions", i))
 
-def handle_scroll(content, v, s, page=True):
-    if hasattr(content, "get_hadjustment") and hasattr(content, "get_vadjustment") and (s == 0 or Gdk.ModifierType.SHIFT_MASK in s) and v in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_a, Gdk.KEY_d, Gdk.KEY_w, Gdk.KEY_s, Gdk.KEY_A, Gdk.KEY_D, Gdk.KEY_W, Gdk.KEY_S):
-        a = content.get_hadjustment() if v in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_a, Gdk.KEY_d, Gdk.KEY_A, Gdk.KEY_D) else content.get_vadjustment()
-        if not hasattr(a, "anim"):
-            a.anim = TimedAnimation(widget=content, duration=200)
-        a.anim.set_duration(200)
-        a.anim.set_target(a.set_value)
-        a.anim.set_value_from(a.get_value())
-        va = a.get_page_increment() if page and Gdk.ModifierType.SHIFT_MASK in s else a.get_step_increment()
-        a.anim.set_value_to((-va if v in (Gdk.KEY_Left, Gdk.KEY_Up, Gdk.KEY_a, Gdk.KEY_w, Gdk.KEY_A, Gdk.KEY_W) else va) + a.get_value())
-        a.anim.play()
-        return True
-    return False
-
-handle_scroll.shortcuts = {
-    "Move Up": "w Up",
-    "Move Down": "s Down",
-    "Move Left": "a Left",
-    "Move Right": "d Right",
-}
-
-DataTabView.default_shortcuts = TabView.default_shortcuts = {
-    "Next Page": "<primary>Tab <primary>Page_Down",
-    "Previous Page": "<primary><shift>Tab <primary>Page_Up",
-    "First Page": "<primary>Home",
-    "Last Page": "<primary>End",
-    "Shift Page Up": "<primary><shift>Page_Up",
-    "Shift Page Down": "<primary><shift>Page_Down",
-    "Shift Page Home": "<primary><shift>Home",
-    "Shift Page End": "<primary><shift>End",
-    "Switch to Page 1-9": "<alt>1...9",
-    "Switch to Page 10": "<alt>0",
-}
-
 def unique_name(i, d, suffix=" ", start=False, end="", n=1):
     new = i
     if start:
@@ -8733,7 +8724,7 @@ class Log(PopupDialog):
     def __init__(self):
         listview = Gtk.ListView(factory=LogItem.factory)
         listview.set_css_classes([])
-        overlay = Gtk.Overlay(child=Gtk.ScrolledWindow(child=listview))
+        overlay = Gtk.Overlay(child=ScrolledWindow(child=listview))
         toolbar = ToolbarView(vexpand=True, content=overlay)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(toolbar)
@@ -8761,6 +8752,7 @@ class Log(PopupDialog):
         header.pack_end(Button(bindings=[(self.list, "n-items", None, "visible", DEFAULT_BIND, bool_bind)], callback=self.__class__.clear_all, tooltip_text="Clear All", icon_name="edit-clear-all", css_classes=("flat", "circular", "destructive-action",)))
         toolbar.add_top_bar(header)
         self.command = Gtk.TextView(valign=Gtk.Align.END)
+        self.command.set_css_classes([])
         box.append(self.command)
         Log.instance = self
         if getattr(sys, "stderr", False):
@@ -8830,6 +8822,14 @@ App.UTILS_CSS += """
     }
 }
 
+button {
+    outline: 0 solid transparent;
+    outline-offset: 4px;
+    transition: outline-color 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), outline-width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), outline-offset 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+button:focus-within { outline-color: color-mix(in srgb, var(--accent-color) 50%, transparent); outline-width: 2px; outline-offset: -2px; }
+
 .log listview { background: none; }
 .log row { padding: 0px; }
 .log row box { padding: 4px; border-spacing: 4px; }
@@ -8839,8 +8839,7 @@ App.UTILS_CSS += """
 .log #error { color: var(--error-color); font-weight: bold; }
 
 :root { --color-1: var(--window-bg-color); --color-2: var(--window-bg-color); --color-3: var(--window-bg-color); }
-masonry view { border-spacing: 10px; margin: 10px; }
-masonry view > column { border-spacing: 10px; }
+masonry { margin: 10px; }
 .entry-prompt entry text { margin: 12px 5px 12px 5px; }
 .log textview,
 .entry-prompt textview { background: color-mix(in srgb, var(--window-fg-color) 8%, transparent); border-radius: 10px; padding: 12px; font-size: 16px; }
