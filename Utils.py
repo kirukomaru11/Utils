@@ -1820,7 +1820,7 @@ class TabPage(Bin):
     def __init__(self, child=None, **kwargs):
         kwargs.setdefault("css_name", "tab")
         super().__init__(child=child, **kwargs)
-        self.paintable = Gtk.WidgetPaintable.new(self)
+        self._paintable = Gtk.WidgetPaintable.new(self)
 
     def invalidate_thumbnail(self):
         self._image = None
@@ -1854,7 +1854,7 @@ class TabView(Stack):
         old = self._selected
         if old == value: return
         if old:
-            old._image = old.paintable.get_current_image() if old.get_mapped() else None
+            old._image = old._paintable.get_current_image() if old.get_mapped() else None
             old.selected = False
             old.notify("selected")
         self._selected = value
@@ -1886,10 +1886,10 @@ class TabView(Stack):
     def setup_menu(self, page): return
 
     @property
-    def current(self): return self.get_selected_page().get_child() if self.get_selected_page() else None
+    def current(self): return self.get_selected_page()
 
     def __iter__(self):
-        for i in self.get_pages(): yield i.get_child()
+        for i in self.get_pages(): yield i
 
     def __init__(self, **kwargs):
         kwargs.setdefault("css_name", "tabview")
@@ -1980,7 +1980,10 @@ class TabView(Stack):
         if not self._selected: self.set_selected_page(page)
 
     def _insert(self, child, position, pinned=False, parent=None):
-        page = self.tab_page_class(child)
+        if isinstance(child, self.tab_page_class):
+            page = child
+        else:
+            page = self.tab_page_class(child)
         page.pinned, page._parent_page = pinned, parent
         self._attach(page, position)
         return page
@@ -2155,7 +2158,7 @@ class TabThumbnail(Gtk.Box):
         elif icon: self.icon.set_from_gicon(icon)
         self.icon.set_visible(bool(page.loading or icon))
         TabWidget._toggle(self, "selected", page.selected)
-        if self.picture: self.picture.set_paintable(page.paintable if page.selected or page.live_thumbnail or not page._image else page._image)
+        if self.picture: self.picture.set_paintable(page._paintable if page.selected or page.live_thumbnail or not page._image else page._image)
 
     @staticmethod
     def button_clicked(b, *_):
@@ -2542,7 +2545,7 @@ class TabOverview(Object, Gtk.Widget):
         pending = False
         for page in self.view._store if self.view else []:
             if page.selected or page.live_thumbnail or page._image: continue
-            image = page.paintable.get_current_image()
+            image = page._paintable.get_current_image()
             if page.get_mapped() and image.get_intrinsic_width() > 0:
                 page._image = image
                 page.notify("live-thumbnail")
@@ -2636,7 +2639,7 @@ class TabOverview(Object, Gtk.Widget):
         snapshot.save()
         snapshot.translate(Graphene.Point().init(cx, cy))
         snapshot.push_clip(Graphene.Rect().init(0, 0, cw, ch))
-        TabPicture.draw(snapshot, item.page.paintable, cw, ch)
+        TabPicture.draw(snapshot, item.page._paintable, cw, ch)
         snapshot.pop()
         snapshot.restore()
         snapshot.pop()
@@ -3900,14 +3903,12 @@ class DataTabView(TabView):
     def page_reordered(self): return self.sync_ids()
 
     @staticmethod
-    def view_page_attached(self, page, _):
-        page.get_child().tab = page
-        return self.page_attached(page.get_child())
+    def view_page_attached(self, page, _): return self.page_attached(page)
 
     def page_attached(self, page):
         page.changing = True
         if page.id == 0:
-            page.id = self.get_page_position(page.tab) + 1
+            page.id = self.get_page_position(page) + 1
         if (isinstance(page, DataWindowTab) or isinstance(page, DataWindowTabViewTab)) and page.window == 0:
             try:
                 v = self.get_root().id
@@ -3927,7 +3928,7 @@ class DataTabView(TabView):
         if not page.exists: page.new()
 
     @staticmethod
-    def view_page_detached(self, page, _): return self.page_detached(page.get_child())
+    def view_page_detached(self, page, _): return self.page_detached(page)
 
     def page_detached(self, page):
         page.delete()
@@ -3940,8 +3941,7 @@ class DataTabView(TabView):
         page.changing = False
         return self.sync_ids()
 
-class DataTab(Bin):
-    tab = GObject.Property(type=TabPage)
+class DataTab(TabPage):
     changing = GObject.Property(type=bool, default=False)
 
     @GObject.Property(nick="ID", type=int, default=1)
@@ -3967,9 +3967,7 @@ class DataTab(Bin):
         if isinstance(self, DataTabViewTab) or isinstance(self, DataWindowTabViewTab):
             self.tab_view = 0
         self.changing = False
-        if view:
-            current_tab = view.get_selected_page().get_child() if view.get_selected_page() else False
-            self.tab = view.add_page(self, current_tab.tab if current_tab else None) if view.get_mapped() else view.append(self)
+        if view: view.add_page(self, view.get_selected_page()) if view.get_mapped() else view.append(self)
         for i in self.get_data_properties():
             i = getattr(self.__class__, i)
             should_connect = hasattr(i.fset, "__func__")
@@ -9046,5 +9044,4 @@ tabthumbnail image.spinner { -gtk-icon-size: 16px; }
 
 headerbar,
 toolbarview headerbar { min-height: 40px; padding: 0px; }
-dialog > :first-child { background: var(--window-bg-color); }
 """.strip()
