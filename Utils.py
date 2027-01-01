@@ -1216,8 +1216,8 @@ class HeaderBar(Object, Gtk.WindowHandle):
     def __init__(self, **kwargs):
         kwargs.setdefault("css_name", "headerbar")
         kwargs.setdefault("child", Gtk.CenterBox(valign=Gtk.Align.CENTER))
-        self.start = Gtk.Box()
-        self.end = Gtk.Box()
+        self.start = Gtk.Box(valign=Gtk.Align.CENTER)
+        self.end = Gtk.Box(valign=Gtk.Align.CENTER)
         super().__init__(**kwargs)
         self.get_child().set_properties(start_widget=self.start, end_widget=self.end)
         self.bind_property("title-widget", self.get_child(), "center-widget", DEFAULT_BIND)
@@ -1435,7 +1435,7 @@ class Toast(Gtk.Revealer):
         kwargs.setdefault("halign", Gtk.Align.CENTER)
         super().__init__(child=box, title=title, **kwargs)
         self.bind_property("title", l, "label", DEFAULT_BIND)
-        box.append(Button(callback=self.__class__.dismiss, tooltip_text="Dismiss", icon_name="window-close", css_classes=["circular", "flat"]))
+        box.append(Button(valign=Gtk.Align.CENTER, callback=self.__class__.dismiss, tooltip_text="Dismiss", icon_name="window-close", css_classes=["circular", "flat"]))
         if add:
             t = Window.get_presentable() or next(iter(Window.get_all()), None)
             if t: t.add_toast(self)
